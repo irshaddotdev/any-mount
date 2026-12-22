@@ -96,8 +96,11 @@ func scan() ([]*volume, error) {
 			return nil, err
 		}
 	}
-	out = mergeMultiDevice(out)
-	return out, nil
+	if len(out) == 0 && raid {
+		return nil, &codedError{codeUnsupported,
+			"this disk belongs to a RAID array, and other members are missing. Name all of its disks together"}
+	}
+	return mergeMultiDevice(out), nil
 }
 
 // mergeMultiDevice keeps one entry per filesystem when several devices carry

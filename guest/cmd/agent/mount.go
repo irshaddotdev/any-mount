@@ -164,6 +164,9 @@ type driver struct {
 	kernelName string
 	readOnly   bool // the format or its driver has no write support
 	options    func(req *request) string
+	// noReplay reads a volume that was not closed cleanly without first writing
+	// its journal back, which a read-only disk does not allow.
+	noReplay string
 }
 
 func ownerOptions(extra string) func(*request) string {
@@ -182,13 +185,13 @@ var drivers = map[string]driver{
 	"ntfs":     {kernelName: "ntfs3", options: ownerOptions("dmask=0022,fmask=0022,iocharset=utf8,windows_names")},
 	"vfat":     {kernelName: "vfat", options: ownerOptions("umask=0022,utf8=1,shortname=mixed")},
 	"ext2":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro")},
-	"ext3":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro")},
-	"ext4":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro")},
-	"xfs":      {kernelName: "xfs", options: fixedOptions("nouuid")},
-	"btrfs":    {kernelName: "btrfs"},
+	"ext3":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
+	"ext4":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
+	"xfs":      {kernelName: "xfs", options: fixedOptions("nouuid"), noReplay: "norecovery"},
+	"btrfs":    {kernelName: "btrfs", noReplay: "rescue=nologreplay"},
 	"f2fs":     {kernelName: "f2fs"},
 	"jfs":      {kernelName: "jfs", options: fixedOptions("iocharset=utf8")},
-	"nilfs2":   {kernelName: "nilfs2"},
+	"nilfs2":   {kernelName: "nilfs2", noReplay: "norecovery"},
 	"udf":      {kernelName: "udf", options: ownerOptions("iocharset=utf8")},
 	"iso9660":  {kernelName: "iso9660", readOnly: true, options: ownerOptions("iocharset=utf8")},
 	"squashfs": {kernelName: "squashfs", readOnly: true},
@@ -218,6 +221,12 @@ func (m *activeMount) mountFilesystem(target *volume, req *request) error {
 		if err := command("btrfs", "device", "scan"); err != nil {
 			return err
 		}
+	case "jfs":
+		// Unlike the others, this driver leaves replaying the journal to its
+		// checker. If that fails, so does mounting for writing, handled below.
+		if !m.info.ReadOnly {
+			_ = command("jfs_fsck", "-a", target.path)
+		}
 	}
 	options := ""
 	if d.options != nil {
@@ -225,6 +234,16 @@ func (m *activeMount) mountFilesystem(target *volume, req *request) error {
 	}
 
 	err := m.try(target.path, d.kernelName, options, m.info.ReadOnly)
+	if err != nil && target.FSType == "btrfs" && strings.Contains(err.Error(), "is missing") {
+		return &codedError{codeUnsupported, "this Btrfs volume spans more disks than were named. Name all of them together"}
+	}
+	if err != nil && m.info.ReadOnly && d.noReplay != "" {
+		if m.try(target.path, d.kernelName, strings.TrimPrefix(options+","+d.noReplay, ","), true) == nil {
+			m.warn("This volume was not closed cleanly, so the last changes made to it may be missing here. " +
+				"Mounting it writable once repairs that.")
+			return nil
+		}
+	}
 	if err != nil && !m.info.ReadOnly {
 		// A volume that is damaged or not cleanly closed is often still readable.
 		if roErr := m.try(target.path, d.kernelName, options, true); roErr == nil {
