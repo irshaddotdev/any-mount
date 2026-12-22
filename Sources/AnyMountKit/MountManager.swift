@@ -9,6 +9,8 @@ public struct MountOptions: Sendable {
     public var owner: (uid: UInt32, gid: UInt32) = (0, 0)
     /// Whether Finder shows the volume.
     public var browse = true
+    /// Make every change durable before it is acknowledged. Much slower.
+    public var sync = false
     /// Use the Linux driver even for a filesystem macOS can mount.
     public var forceLinux = false
 
@@ -67,6 +69,9 @@ public enum MountManager {
         _ identifiers: [String], options: MountOptions = MountOptions(),
         passphrase: (_ isRetry: Bool) async throws -> String?
     ) async throws -> MountOutcome {
+        var options = options
+        // Settle relative paths here; the server runs in another folder.
+        options.mountPoint = options.mountPoint.map(realPath)
         var targets = try identifiers.map(resolve)
         guard let first = targets.first else { throw AnyMountError.message("Name a disk or image to mount.") }
         if targets.count == 1, case .disk(let disk) = first, disk.isWhole {
@@ -95,6 +100,9 @@ public enum MountManager {
         if let detected, detected.engine == .unsupported {
             throw AnyMountError.message("\(targets[0].description) is \(detected.displayName), which AnyMount cannot mount.")
         }
+        if detected == .exfat, options.forceLinux {
+            throw AnyMountError.message("exFAT works only with macOS's own driver. Leave out --linux.")
+        }
         // The disk may only now have proved to be something macOS handles.
         if let detected, detected.engine == .native, !options.forceLinux, case .disk(var disk) = targets[0] {
             disk.filesystem = detected
@@ -114,7 +122,7 @@ public enum MountManager {
         var configuration = ServerConfiguration(
             id: id, disks: opened.sources, guest: try GuestImage.locate(),
             memoryMiB: detected?.isEncrypted == true ? GuestVM.encryptedMemoryMiB : GuestVM.memoryMiB,
-            readOnly: opened.readOnly, browse: options.browse,
+            readOnly: opened.readOnly, sync: options.sync, browse: options.browse,
             mountPoint: options.mountPoint, volume: options.volume,
             uid: realUser.uid, gid: realUser.gid, ownerUID: options.owner.uid, ownerGID: options.owner.gid)
 
@@ -179,7 +187,7 @@ public enum MountManager {
 
     /// Unmounts by disk identifier, image path, mount point or volume name.
     public static func unmount(_ identifier: String, force: Bool = false, eject: Bool = false) throws {
-        let path = URL(fileURLWithPath: identifier).standardizedFileURL.resolvingSymlinksInPath().path
+        let path = realPath(identifier)
         let bsdName = DiskCatalog.bsdName(from: identifier)
         let live = Session.live()
         let matches = live.filter { _, mount in
@@ -190,21 +198,24 @@ public enum MountManager {
 
         var disks: Set<String> = []
         if selected.isEmpty {
-            let all = try DiskCatalog.all()
-            let native = all.filter { disk in
+            let imageDisk = try attachedDisk(forImage: path)
+            let native = try DiskCatalog.all().filter { disk in
                 guard let mountPoint = disk.mountPoint, mountPoint != "/" else { return false }
                 return disk.bsdName == bsdName || disk.wholeDiskName == bsdName || mountPoint == path
-                    || disk.name == identifier
+                    || disk.name == identifier || imageDisk == disk.wholeDiskName
             }
             guard !native.isEmpty else { throw AnyMountError.message("\(identifier) is not mounted.") }
+            // Naming a device leaves it attached. Naming the volume or its image
+            // file is done with both, as when ejecting an image in Finder.
+            let detaches = bsdName == nil
             for disk in native {
                 let result = try runCommand(
                     "/usr/sbin/diskutil", ["unmount"] + (force ? ["force"] : []) + [disk.bsdName])
                 guard result.status == 0 else { throw AnyMountError.message(result.explanation) }
                 disks.insert(disk.wholeDiskName)
-                if disk.model == "Disk Image" { try detachImage(disk.wholeDiskName) }
+                if detaches, disk.isImage { try detachImage(disk.wholeDiskName) }
             }
-            disks = disks.filter { name in !all.contains { $0.bsdName == name && $0.model == "Disk Image" } }
+            if detaches { disks.subtract(native.filter(\.isImage).map(\.wholeDiskName)) }
         }
         for (session, mount) in selected {
             try stop(session, mount, force: force)
@@ -267,9 +278,9 @@ public enum MountManager {
         {
             return .disk(try DiskCatalog.find(identifier))
         }
-        let url = URL(fileURLWithPath: identifier).standardizedFileURL.resolvingSymlinksInPath()
+        let path = realPath(identifier)
         var info = stat()
-        guard stat(url.path, &info) == 0 else {
+        guard stat(path, &info) == 0 else {
             throw AnyMountError.message("There is no disk or image called \(identifier).")
         }
         guard info.st_mode & S_IFMT == S_IFREG else {
@@ -278,7 +289,7 @@ public enum MountManager {
         guard info.st_size > 0, info.st_size % 512 == 0 else {
             throw AnyMountError.message("\(identifier) is not a raw disk image: its size is not a multiple of 512 bytes.")
         }
-        return .image(url.path)
+        return .image(path)
     }
 
     /// For a whole disk, the one partition worth mounting.
@@ -297,7 +308,6 @@ public enum MountManager {
 
     /// Lets macOS mount what it has a driver for. Returns nil if it has none.
     private static func mountNatively(_ target: Target, _ options: MountOptions) throws -> MountOutcome? {
-        let result: CommandResult
         let filesystem: Filesystem
         let name: String
         switch target {
@@ -308,12 +318,13 @@ public enum MountManager {
             }
             filesystem = kind
             name = disk.bsdName
-            result = try runCommand(
-                "/usr/sbin/diskutil",
-                ["mount"] + (options.readOnly ? ["readOnly"] : []) + (options.browse ? [] : ["nobrowse"])
-                    + (options.mountPoint.map { ["-mountPoint", $0] } ?? []) + [name])
         case .image(let path):
             guard let kind = Filesystem.detect(path: path), kind.engine == .native else { return nil }
+            if let attached = try attachedDisk(forImage: path) {
+                let mountPoint = try DiskCatalog.find(attached).mountPoint
+                throw AnyMountError.message(
+                    "\(target.description) is already \(mountPoint.map { "mounted at \($0)" } ?? "attached as \(attached)").")
+            }
             filesystem = kind
             let attached = try runCommand(
                 "/usr/bin/hdiutil",
@@ -324,17 +335,47 @@ public enum MountManager {
                 let bsdName = DiskCatalog.bsdName(from: device)
             else { throw AnyMountError.message("macOS could not attach the image: \(attached.explanation)") }
             name = bsdName
-            result = try runCommand(
-                "/usr/sbin/diskutil",
-                ["mount"] + (options.readOnly ? ["readOnly"] : []) + (options.browse ? [] : ["nobrowse"])
-                    + (options.mountPoint.map { ["-mountPoint", $0] } ?? []) + [name])
-            if result.status != 0 { try? detachImage(bsdName) }
         }
-        guard result.status == 0, let mountPoint = try DiskCatalog.find(name).mountPoint else {
-            throw AnyMountError.message("macOS could not mount \(target.description): \(result.explanation)")
+        do {
+            let mountPoint = try mountWithDiskutil(name, options)
+            return MountOutcome(
+                mountPoint: mountPoint, typeDescription: filesystem.displayName, readOnly: options.readOnly,
+                warnings: [])
+        } catch {
+            if case .image = target { try? detachImage(name) }
+            throw error
         }
-        return MountOutcome(
-            mountPoint: mountPoint, typeDescription: filesystem.displayName, readOnly: options.readOnly, warnings: [])
+    }
+
+    private static func mountWithDiskutil(_ bsdName: String, _ options: MountOptions) throws -> String {
+        var arguments = ["mount"]
+        if options.readOnly { arguments.append("readOnly") }
+        if !options.browse { arguments.append("nobrowse") }
+        var folder: (path: String, created: Bool)?
+        if let requested = options.mountPoint {
+            // diskutil wants the folder to be there already.
+            folder = try MountTable.prepare(requested: requested, name: bsdName)
+            arguments += ["-mountPoint", folder!.path]
+        }
+        let result = try runCommand("/usr/sbin/diskutil", arguments + [bsdName])
+        guard result.status == 0, let mountPoint = try DiskCatalog.find(bsdName).mountPoint else {
+            if let folder, folder.created { rmdir(folder.path) }
+            throw AnyMountError.message("macOS could not mount \(bsdName): \(result.explanation)")
+        }
+        return mountPoint
+    }
+
+    /// The disk an image file is attached as, if it is.
+    private static func attachedDisk(forImage path: String) throws -> String? {
+        guard path.hasPrefix("/"), !path.hasPrefix("/dev/"), Filesystem.detect(path: path) != nil else { return nil }
+        let result = try runCommand("/usr/bin/hdiutil", ["info", "-plist"])
+        guard let info = try PropertyListSerialization.propertyList(
+            from: Data(result.output.utf8), format: nil) as? [String: Any],
+            let images = info["images"] as? [[String: Any]]
+        else { return nil }
+        let image = images.first { ($0["image-path"] as? String).map(realPath) == path }
+        let devices = (image?["system-entities"] as? [[String: Any]])?.compactMap { $0["dev-entry"] as? String }
+        return devices?.compactMap(DiskCatalog.bsdName(from:)).first { $0.wholeMatch(of: #/disk[0-9]+/#) != nil }
     }
 
     private static func detachImage(_ bsdName: String) throws {

@@ -96,6 +96,9 @@ struct Mount: AsyncParsableCommand {
         valueName: "uid[:gid]"))
     var owner: String?
 
+    @Flag(help: "Finish writing each change to the disk before continuing. Safer if it may be unplugged, but slow.")
+    var sync = false
+
     @Flag(help: "Keep the volume out of Finder's sidebar and desktop.")
     var noBrowse = false
 
@@ -111,6 +114,7 @@ struct Mount: AsyncParsableCommand {
         options.mountPoint = mountPoint
         options.volume = volume
         options.browse = !noBrowse
+        options.sync = sync
         options.forceLinux = linux
         if let owner { options.owner = try parseOwner(owner) }
 

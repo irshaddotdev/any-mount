@@ -37,6 +37,8 @@ public struct Disk: Sendable, Identifiable, Equatable {
         return filesystem.engine != .unsupported && filesystem != .partitionTable
     }
 
+    public var isImage: Bool { model == "Disk Image" }
+
     /// Images macOS attaches for itself, such as simulator runtimes.
     public var isSystemImage: Bool { mountPoint?.hasPrefix("/Library/Developer/CoreSimulator/") ?? false }
 
@@ -180,12 +182,22 @@ final class DiskReservation {
         DARegisterDiskMountApprovalCallback(session, nil, { disk, context in
             let reservation = Unmanaged<DiskReservation>.fromOpaque(context!).takeUnretainedValue()
             guard let name = DADiskGetBSDName(disk), reservation.names.contains(String(cString: name)) else { return nil }
-            let reason = "In use by AnyMount" as CFString
-            return Unmanaged.passRetained(DADissenterCreate(nil, DAReturn(kDAReturnExclusiveAccess), reason))
+            return DiskReservation.refusal()
         }, context)
         for handle in handles {
-            DADiskClaim(handle, DADiskClaimOptions(kDADiskClaimOptionDefault), nil, nil, nil, nil)
+            // Attached images are already claimed by macOS's image service. It
+            // never answers a request to let go, and until that times out ten
+            // seconds later every other disk on the Mac has to wait. Refusing
+            // mounts, above, protects those well enough.
+            if DADiskIsClaimed(handle) { continue }
+            DADiskClaim(
+                handle, DADiskClaimOptions(kDADiskClaimOptionDefault), { _, _ in DiskReservation.refusal() }, nil, nil, nil)
         }
+    }
+
+    private static func refusal() -> Unmanaged<DADissenter> {
+        Unmanaged.passRetained(
+            DADissenterCreate(nil, DAReturn(kDAReturnExclusiveAccess), "In use by AnyMount" as CFString))
     }
 
     func release() {

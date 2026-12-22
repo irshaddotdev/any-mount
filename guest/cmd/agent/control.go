@@ -20,6 +20,7 @@ type request struct {
 	Volume     string `json:"volume,omitempty"`
 	FSType     string `json:"fsType,omitempty"`
 	ReadOnly   bool   `json:"readOnly,omitempty"`
+	Sync       bool   `json:"sync,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
 	Label      string `json:"label,omitempty"`
 	UID        int    `json:"uid,omitempty"`
@@ -98,6 +99,10 @@ func (s *server) session(conn *os.File) bool {
 			return false
 		}
 		if req.Op == "poweroff" && resp.OK {
+			// Switching off now could take the answer down with it. The host
+			// hangs up once it has read it.
+			conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			reader.ReadByte()
 			return true
 		}
 	}

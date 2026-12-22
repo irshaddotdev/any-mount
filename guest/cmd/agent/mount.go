@@ -50,7 +50,9 @@ func mountVolume(req *request) (_ *activeMount, _ []*volume, err error) {
 	if err := m.mountFilesystem(target, req); err != nil {
 		return nil, nil, err
 	}
-	if m.nfs, err = startNFS(m.info.ReadOnly, req.OwnerUID, req.OwnerGID); err != nil {
+	if m.nfs, err = startNFS(nfsOptions{
+		readOnly: m.info.ReadOnly, sync: req.Sync, uid: req.OwnerUID, gid: req.OwnerGID,
+	}); err != nil {
 		return nil, nil, err
 	}
 	return m, nil, nil

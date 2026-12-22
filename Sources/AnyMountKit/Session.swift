@@ -62,7 +62,10 @@ struct Session {
         try prepare()
         let descriptor = open(lockFile.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else { throw systemError("Could not open \(lockFile.path)") }
-        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 { return descriptor }
+        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+            try? FileManager.default.removeItem(at: stateFile)  // left by a crash
+            return descriptor
+        }
         close(descriptor)
         return nil
     }

@@ -63,7 +63,9 @@ func setupSystem() error {
 			return fmt.Errorf("mounting %s: %w", m.target, err)
 		}
 	}
-	for _, module := range []string{"virtio_blk", "vmw_vsock_virtio_transport"} {
+	// Without a source of randomness, anything that makes a UUID or a key waits
+	// seconds for the kernel to gather its own.
+	for _, module := range []string{"virtio_blk", "vmw_vsock_virtio_transport", "virtio_rng"} {
 		if err := modprobe(module); err != nil {
 			return err
 		}

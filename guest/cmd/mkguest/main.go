@@ -67,6 +67,7 @@ var modules = []string{
 	"kernel/drivers/md/",
 	"kernel/drivers/block/virtio_blk.ko", "kernel/drivers/block/loop.ko",
 	"kernel/net/vmw_vsock/vmw_vsock_virtio_transport.ko",
+	"kernel/drivers/char/hw_random/virtio-rng.ko",
 }
 
 func main() {

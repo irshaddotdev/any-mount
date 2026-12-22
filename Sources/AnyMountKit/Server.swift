@@ -14,6 +14,7 @@ struct ServerConfiguration: Codable {
     var guest: GuestImage
     var memoryMiB: UInt64
     var readOnly: Bool
+    var sync: Bool
     var browse: Bool
     var mountPoint: String?
     var volume: String?
@@ -173,7 +174,7 @@ public final class MountServer: @unchecked Sendable {
 
         guard let result = try client.send(GuestRequest(
             op: "mount", volume: configuration.volume, readOnly: configuration.readOnly,
-            passphrase: configuration.passphrase, uid: configuration.uid, gid: configuration.gid,
+            sync: configuration.sync, passphrase: configuration.passphrase, uid: configuration.uid, gid: configuration.gid,
             ownerUID: configuration.ownerUID, ownerGID: configuration.ownerGID)).mount
         else { throw AnyMountError.message("The guest did not describe the volume it mounted.") }
 
@@ -295,7 +296,7 @@ public final class MountServer: @unchecked Sendable {
         guard let vm else { return }
         if vm.isRunning, let client {
             do {
-                try client.send(GuestRequest(op: "poweroff"))
+                try client.powerOff()
                 let stopped = guestStopped
                 let clean = await withCheckedContinuation { continuation in
                     DispatchQueue.global().async {

@@ -38,7 +38,8 @@ func scan() ([]*volume, error) {
 		if err != nil {
 			return err
 		}
-		for _, device := range devices {
+		formatted := map[string]bool{}
+		for _, device := range devices { // sorted, so disks precede their partitions
 			tags, err := probe(device)
 			if err != nil {
 				return err
@@ -53,6 +54,12 @@ func scan() ([]*volume, error) {
 				group = true
 				continue
 			}
+			// exFAT and some USB sticks carry a decoy partition table inside
+			// the filesystem. The outer filesystem is the real one.
+			if whole := parentDisk(device); whole != "" && formatted[whole] {
+				continue
+			}
+			formatted[device] = true
 			// A device that something else is stacked on is not itself a target.
 			if hasHolders(device) && tags["USAGE"] != "crypto" {
 				continue
@@ -124,6 +131,19 @@ func blockDevices() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// parentDisk returns the disk a partition is on, or "" for a whole disk.
+func parentDisk(device string) string {
+	link := filepath.Join("/sys/class/block", filepath.Base(device))
+	if _, err := os.Stat(filepath.Join(link, "partition")); err != nil {
+		return ""
+	}
+	target, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return ""
+	}
+	return "/dev/" + filepath.Base(filepath.Dir(target))
 }
 
 func hasHolders(device string) bool {

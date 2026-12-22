@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"net"
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -15,9 +17,18 @@ import (
 // all listening on loopback only.
 type nfsServer struct {
 	daemons []*exec.Cmd
+	flusher chan struct{} // closed to stop the flusher
 }
 
-func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
+type nfsOptions struct {
+	readOnly bool
+	// sync makes every change durable before it is acknowledged. That costs a
+	// disk flush per file, which makes copying many files over 20 times slower.
+	sync     bool
+	uid, gid int
+}
+
+func startNFS(options nfsOptions) (_ *nfsServer, err error) {
 	s := &nfsServer{}
 	defer func() {
 		if err != nil {
@@ -31,12 +42,16 @@ func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
 		return nil, fmt.Errorf("mounting nfsd control files: %w", err)
 	}
 	access := "rw"
-	if readOnly {
+	if options.readOnly {
 		access = "ro"
 	}
+	durability := "async"
+	if options.sync {
+		durability = "sync"
+	}
 	// Every request acts as one user. macOS user IDs mean nothing on this disk.
-	export := fmt.Sprintf("%s 127.0.0.1(%s,sync,no_subtree_check,insecure,all_squash,anonuid=%d,anongid=%d,fsid=1)\n",
-		mountPoint, access, uid, gid)
+	export := fmt.Sprintf("%s 127.0.0.1(%s,%s,no_subtree_check,insecure,all_squash,anonuid=%d,anongid=%d,fsid=1)\n",
+		mountPoint, access, durability, options.uid, options.gid)
 	if err := os.WriteFile("/etc/exports", []byte(export), 0o644); err != nil {
 		return nil, err
 	}
@@ -51,9 +66,11 @@ func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
 	if err := unix.Mount("rpc_pipefs", pipes, "rpc_pipefs", 0, ""); err != nil && err != unix.EBUSY {
 		return nil, fmt.Errorf("mounting %s: %w", pipes, err)
 	}
-	if err := s.daemon("nfsdcld", "-F"); err != nil {
+	cld := exec.Command("nfsdcld", "-F") // no output: it complains endlessly once nfsd stops
+	if err := cld.Start(); err != nil {
 		return nil, err
 	}
+	s.daemons = append(s.daemons, cld)
 	if err := s.daemon("rpcbind", "-f", "-w", "-h", "127.0.0.1"); err != nil {
 		return nil, err
 	}
@@ -77,7 +94,65 @@ func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
 			return nil, err
 		}
 	}
+	if !options.readOnly && !options.sync {
+		s.flusher = make(chan struct{})
+		go flushChanges(s.flusher)
+	}
 	return s, nil
+}
+
+// flushInterval bounds how much is lost if the disk is pulled out.
+const flushInterval = 2 * time.Second
+
+// flushChanges writes the volume out soon after anything changes on it. It
+// leaves an idle disk alone, so that it can spin down.
+func flushChanges(stop <-chan struct{}) {
+	root, err := os.Open(mountPoint)
+	if err != nil {
+		log.Printf("flusher: %v", err)
+		return
+	}
+	defer root.Close()
+	var flushed uint64
+	for {
+		select {
+		case <-stop:
+			return
+		case <-time.After(flushInterval):
+		}
+		raw, err := os.ReadFile("/proc/net/rpc/nfsd")
+		if err != nil {
+			log.Printf("flusher: %v", err)
+			return
+		}
+		if changes := countChanges(string(raw)); changes != flushed {
+			if err := unix.Syncfs(int(root.Fd())); err != nil {
+				log.Printf("flusher: %v", err)
+			}
+			flushed = changes
+		}
+	}
+}
+
+// countChanges totals the NFSv3 calls that alter a volume, from nfsd's
+// statistics: "proc3 22" and then one counter per procedure.
+func countChanges(stats string) uint64 {
+	var total uint64
+	for _, line := range strings.Split(stats, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "proc3" {
+			continue
+		}
+		counters := fields[2:]
+		// SETATTR, then WRITE to LINK.
+		for _, procedure := range []int{2, 7, 8, 9, 10, 11, 12, 13, 14, 15} {
+			if procedure < len(counters) {
+				n, _ := strconv.ParseUint(counters[procedure], 10, 64)
+				total += n
+			}
+		}
+	}
+	return total
 }
 
 func (s *nfsServer) daemon(name string, args ...string) error {
@@ -91,6 +166,10 @@ func (s *nfsServer) daemon(name string, args ...string) error {
 }
 
 func (s *nfsServer) stop() error {
+	if s.flusher != nil {
+		close(s.flusher)
+		s.flusher = nil
+	}
 	if _, err := os.Stat("/proc/fs/nfsd/threads"); err == nil {
 		if err := os.WriteFile("/proc/fs/nfsd/threads", []byte("0\n"), 0); err != nil {
 			return fmt.Errorf("stopping nfsd: %w", err)

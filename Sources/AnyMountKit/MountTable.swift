@@ -1,5 +1,19 @@
 import Foundation
 
+/// The absolute path with symlinks resolved, exactly as the kernel's mount table
+/// spells it. Foundation's equivalents drop a leading "/private".
+func realPath(_ path: String) -> String {
+    if let resolved = realpath(path, nil) {
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+    // The last part may not exist yet.
+    let url = URL(fileURLWithPath: path)
+    let parent = url.deletingLastPathComponent().path
+    guard parent != url.path, parent != "/" else { return url.path }
+    return realPath(parent) + "/" + url.lastPathComponent
+}
+
 /// Reads and changes the Mac's own mount table.
 enum MountTable {
     /// Mount points known to the kernel, without touching the filesystems, so
@@ -52,7 +66,7 @@ enum MountTable {
     static func prepare(requested: String?, name: String) throws -> (path: String, created: Bool) {
         let manager = FileManager.default
         if let requested {
-            let path = URL(fileURLWithPath: requested).standardizedFileURL.path
+            let path = realPath(requested)
             var isDirectory: ObjCBool = false
             if manager.fileExists(atPath: path, isDirectory: &isDirectory) {
                 guard isDirectory.boolValue else { throw AnyMountError.message("\(path) is not a folder.") }
@@ -65,11 +79,12 @@ enum MountTable {
                 return (path, false)
             }
             try manager.createDirectory(atPath: path, withIntermediateDirectories: true)
-            return (path, true)
+            return (realPath(path), true)
         }
         // Only root may create folders in /Volumes.
-        let parent = geteuid() == 0 ? "/Volumes" : NSHomeDirectory() + "/Volumes"
-        try manager.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        let folder = geteuid() == 0 ? "/Volumes" : NSHomeDirectory() + "/Volumes"
+        try manager.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let parent = realPath(folder)
         let base = safeName(name)
         for suffix in 0..<100 {
             let path = "\(parent)/\(base)" + (suffix == 0 ? "" : " \(suffix)")

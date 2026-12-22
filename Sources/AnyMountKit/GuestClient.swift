@@ -6,6 +6,7 @@ struct GuestRequest: Codable {
     var volume: String?
     var fsType: String?
     var readOnly: Bool?
+    var sync: Bool?
     var passphrase: String?
     var label: String?
     var uid: UInt32?
@@ -81,6 +82,13 @@ final class GuestClient: @unchecked Sendable {
             throw AnyMountError.chooseVolume(response.volumes ?? [])
         default: throw AnyMountError.message(response.error ?? "The guest reported an unknown error.")
         }
+    }
+
+    /// Has the guest unmount and switch off. It waits for this side to hang up,
+    /// so the answer always arrives.
+    func powerOff() throws {
+        try send(GuestRequest(op: "poweroff"))
+        connection.close()
     }
 
     private func readLine() throws -> Data {
