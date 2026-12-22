@@ -7,6 +7,11 @@ public struct GuestVolume: Codable, Sendable, Equatable {
     public var label: String?
     public var uuid: String?
     public var encrypted: Bool?
+
+    /// Its type and label, such as: ext4 "Home".
+    public var description: String {
+        Filesystem.displayName(guestType: fsType) + (label.map { " \"\($0)\"" } ?? "")
+    }
 }
 
 public enum AnyMountError: LocalizedError {
@@ -22,13 +27,10 @@ public enum AnyMountError: LocalizedError {
         case .passphraseRequired: return "This volume is encrypted. A passphrase is needed."
         case .passphraseWrong: return "The passphrase is not correct."
         case .busy(let path):
-            return "\(path) is in use. Close anything open on it and try again, or force it with --force."
+            return "\(path) is in use. Close anything open on it and try again."
         case .chooseVolume(let volumes):
-            let lines = volumes.map { volume in
-                let label = volume.label.map { " \"\($0)\"" } ?? ""
-                return "  \(volume.name)  \(Filesystem.displayName(guestType: volume.fsType))\(label)"
-            }
-            return "This disk holds more than one volume. Choose one with --volume:\n" + lines.joined(separator: "\n")
+            return "This disk holds more than one volume:\n"
+                + volumes.map { "  \($0.name)  \($0.description)" }.joined(separator: "\n")
         }
     }
 }

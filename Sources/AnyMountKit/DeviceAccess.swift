@@ -27,7 +27,10 @@ enum DeviceAccess {
         }
     }
 
-    private static func openWithAuthorization(_ path: String, flags: Int32) throws -> Int32 {
+    /// `helper` can be replaced in tests; the real one shows a password dialog.
+    static func openWithAuthorization(
+        _ path: String, flags: Int32, helper: String = "/usr/libexec/authopen"
+    ) throws -> Int32 {
         var sockets: [Int32] = [0, 0]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0 else { throw systemError("socketpair") }
         for socket in sockets { _ = fcntl(socket, F_SETFD, FD_CLOEXEC) }
@@ -35,7 +38,7 @@ enum DeviceAccess {
         defer { close(receiver) }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/libexec/authopen")
+        process.executableURL = URL(fileURLWithPath: helper)
         process.arguments = ["-stdoutpipe", "-o", String(flags), path]
         process.standardOutput = sender
         let errors = Pipe()

@@ -24,37 +24,26 @@ struct List: ParsableCommand {
     var all = false
 
     func run() throws {
-        let active = MountManager.activeMounts()
-        let disks = try DiskCatalog.all()
-        var rows: [[String]] = []
-        for disk in disks {
-            let mount = active.first { $0.sources.contains(disk.bsdName) }
-            let hasPartitions = disks.contains { $0.bsdName != disk.bsdName && $0.wholeDiskName == disk.bsdName }
-            if !all, mount == nil, disk.isInternal || hasPartitions || !disk.isMountable || disk.isSystemImage { continue }
-            rows.append([
-                disk.bsdName, disk.size.formatted(.byteCount(style: .file)),
-                mount?.typeDescription ?? disk.typeDescription, mount?.label ?? disk.name ?? "-",
-                status(mountPoint: mount?.mountPoint ?? disk.mountPoint, readOnly: mount?.readOnly),
-            ])
-        }
-        for mount in active {
-            for image in mount.sources where image.hasPrefix("/") {
-                rows.append([
-                    URL(fileURLWithPath: image).lastPathComponent, "-", mount.typeDescription, mount.label ?? "-",
-                    status(mountPoint: mount.mountPoint, readOnly: mount.readOnly),
-                ])
-            }
-        }
-        if rows.isEmpty {
+        let volumes = try MountManager.volumes(includeAll: all)
+        if volumes.isEmpty {
             print("No external disks found. Use --all to include internal ones.")
             return
+        }
+        let rows = volumes.map { volume in
+            [
+                volume.identifier, volume.size.map { $0.formatted(.byteCount(style: .file)) } ?? "-",
+                volume.typeDescription, volume.name ?? "-", status(volume),
+            ]
         }
         printTable([["DISK", "SIZE", "TYPE", "NAME", "STATUS"]] + rows)
     }
 
-    private func status(mountPoint: String?, readOnly: Bool?) -> String {
-        guard let mountPoint else { return "not mounted" }
-        return mountPoint + (readOnly == true ? " (read-only)" : "")
+    private func status(_ volume: Volume) -> String {
+        switch volume.state {
+        case .unmounted: "not mounted"
+        case .mounted(let mountPoint, let readOnly): mountPoint + (readOnly ? " (read-only)" : "")
+        case .readOnlyByMac(let mountPoint): mountPoint + " (read-only by macOS; mount it to make it writable)"
+        }
     }
 
     private func printTable(_ rows: [[String]]) {
@@ -118,10 +107,15 @@ struct Mount: AsyncParsableCommand {
         options.forceLinux = linux
         if let owner { options.owner = try parseOwner(owner) }
 
-        let outcome = try await MountManager.mount(target, options: options) { isRetry in
-            if passphraseStdin { return isRetry ? nil : readLine(strippingNewline: true) }
-            if isRetry { print("The passphrase is not correct.") }
-            return try askForPassphrase("Passphrase: ")
+        let outcome: MountOutcome
+        do {
+            outcome = try await MountManager.mount(target, options: options) { isRetry in
+                if passphraseStdin { return isRetry ? nil : readLine(strippingNewline: true) }
+                if isRetry { print("The passphrase is not correct.") }
+                return try askForPassphrase("Passphrase: ")
+            }
+        } catch let error as AnyMountError {
+            throw error.withHint("Choose one with --volume NAME.", ifChoosing: true)
         }
         for warning in outcome.warnings { printError("Note: \(warning)") }
         let access = outcome.readOnly ? ", read-only" : ""
@@ -160,7 +154,11 @@ struct Unmount: ParsableCommand {
     func run() throws {
         let targets = all ? MountManager.activeMounts().map(\.mountPoint) : target
         for target in targets {
-            try MountManager.unmount(target, force: force, eject: eject)
+            do {
+                try MountManager.unmount(target, force: force, eject: eject)
+            } catch let error as AnyMountError {
+                throw error.withHint("Add --force to unmount anyway.", ifChoosing: false)
+            }
             print("Unmounted \(target)")
         }
     }
@@ -180,8 +178,13 @@ struct Check: AsyncParsableCommand {
     var passphraseStdin = false
 
     func run() async throws {
-        let result = try await MountManager.check(target, volume: volume) {
-            passphraseStdin ? readLine(strippingNewline: true) : try askForPassphrase("Passphrase: ")
+        let result: CheckResult
+        do {
+            result = try await MountManager.check(target, volume: volume) {
+                passphraseStdin ? readLine(strippingNewline: true) : try askForPassphrase("Passphrase: ")
+            }
+        } catch let error as AnyMountError {
+            throw error.withHint("Choose one with --volume NAME.", ifChoosing: true)
         }
         print(result.report)
         guard result.clean else {
@@ -237,6 +240,17 @@ struct Create: AsyncParsableCommand {
         guard let number = Int64(unit == nil ? lowered : String(lowered.dropLast())), number > 0 else { return nil }
         let (bytes, overflow) = number.multipliedReportingOverflow(by: unit ?? 1)
         return overflow ? nil : bytes
+    }
+}
+
+extension AnyMountError {
+    /// Adds the option that helps, which only makes sense on the command line.
+    func withHint(_ hint: String, ifChoosing: Bool) -> AnyMountError {
+        switch self {
+        case .chooseVolume where ifChoosing: .message(localizedDescription + "\n" + hint)
+        case .busy where !ifChoosing: .message(localizedDescription + " " + hint)
+        default: self
+        }
     }
 }
 

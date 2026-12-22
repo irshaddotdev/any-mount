@@ -46,6 +46,10 @@ final class GuestClient: @unchecked Sendable {
     private let lock = NSLock()
     private var pending = Data()
 
+    /// How long a guest may keep quiet before it counts as hung. Generous,
+    /// because giving up on a healthy one interrupts work on the volume.
+    static let patience = 120
+
     private init(connection: VZVirtioSocketConnection) { self.connection = connection }
 
     /// Waits for the agent to come up.
@@ -64,12 +68,15 @@ final class GuestClient: @unchecked Sendable {
     }
 
     /// Sends a request and blocks until the agent answers. Recovery of a large
-    /// damaged volume can take minutes, so there is no short timeout; if the
-    /// guest dies the read ends.
+    /// damaged volume can take minutes, so by default it waits as long as the
+    /// guest is alive.
     @discardableResult
-    func send(_ request: GuestRequest) throws -> GuestResponse {
+    func send(_ request: GuestRequest, timeout seconds: Int = 0) throws -> GuestResponse {
         lock.lock()
         defer { lock.unlock() }
+        var limit = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(
+            connection.fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
         var line = try JSONEncoder().encode(request)
         line.append(0x0A)
         try writeAll(connection.fileDescriptor, line)
@@ -87,7 +94,7 @@ final class GuestClient: @unchecked Sendable {
     /// Has the guest unmount and switch off. It waits for this side to hang up,
     /// so the answer always arrives.
     func powerOff() throws {
-        try send(GuestRequest(op: "poweroff"))
+        try send(GuestRequest(op: "poweroff"), timeout: GuestClient.patience)
         connection.close()
     }
 

@@ -231,7 +231,7 @@ public final class MountServer: @unchecked Sendable {
             while true {
                 sleep(10)
                 let now = Int64(Date().timeIntervalSince1970)
-                do { try self.client.send(GuestRequest(op: "ping", time: now)) } catch {
+                do { try self.client.send(GuestRequest(op: "ping", time: now), timeout: GuestClient.patience) } catch {
                     self.finishInBackground(reason: "the guest stopped", mountIsGone: false, force: true)
                     return
                 }
