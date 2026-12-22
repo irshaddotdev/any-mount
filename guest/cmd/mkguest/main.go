@@ -149,6 +149,13 @@ func build(out, cache, keyDir, agentPath, mirror, branch string) error {
 	if err := os.WriteFile(filepath.Join(out, "manifest.json"), append(manifest, '\n'), 0o644); err != nil {
 		return err
 	}
+	licenses, err := licenseList(branch, resolved)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(out, "THIRD-PARTY.txt"), []byte(licenses), 0o644); err != nil {
+		return err
+	}
 	log.Printf("kernel %d MiB, initramfs %d MiB", len(kernel)>>20, len(image)>>20)
 	return nil
 }

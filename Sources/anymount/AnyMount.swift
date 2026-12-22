@@ -10,8 +10,11 @@ struct AnyMount: AsyncParsableCommand {
             NTFS, ext2/3/4, Btrfs, XFS, F2FS, JFS, NILFS2 and more, including LUKS, BitLocker, LVM and \
             Linux RAID, open through the real Linux drivers in a small, isolated virtual machine. FAT, \
             FAT32, exFAT, UDF and ISO images use macOS's own drivers.
+
+            Free to use under the MIT License, without any warranty. Use it at your own risk, and keep a \
+            backup of every disk that matters.
             """,
-        version: "0.1.1",  // the only place to change it; see the Makefile
+        version: "0.1.2",  // the only place to change it; see the Makefile
         subcommands: [List.self, Mount.self, Unmount.self, Check.self, Create.self],
         defaultSubcommand: List.self
     )

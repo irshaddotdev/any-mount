@@ -32,6 +32,9 @@ type pkg struct {
 	checksum []byte // SHA-1 of the package's control segment
 	depends  []string
 	provides []string
+
+	// For the list of licenses: the recipe it was built from and its website.
+	license, origin, commit, url string
 }
 
 func (p *pkg) filename() string { return p.name + "-" + p.version + ".apk" }
@@ -170,6 +173,14 @@ func (r *repository) parseIndex(repo, index string) error {
 				p.depends = strings.Fields(value)
 			case 'p':
 				p.provides = strings.Fields(value)
+			case 'L':
+				p.license = value
+			case 'o':
+				p.origin = value
+			case 'c':
+				p.commit = value
+			case 'U':
+				p.url = value
 			case 'C':
 				sum, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "Q1"))
 				if err != nil || !strings.HasPrefix(value, "Q1") {

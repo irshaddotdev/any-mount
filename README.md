@@ -4,6 +4,8 @@ Mount Windows and Linux disks on a Mac, with full read and write access.
 AnyMount is a menu-bar app and a command-line tool. It needs no kernel
 extension, no system extension and no changes to macOS security settings.
 
+Free to use, with no warranty: see [License and disclaimer](#license-and-disclaimer).
+
 | Filesystem | Read | Write | Driver |
 |---|---|---|---|
 | NTFS | yes | yes | Linux `ntfs3` |
@@ -143,9 +145,36 @@ on them, and then run each filesystem's own checker. They cover unplugging,
 crashes, encryption, RAID, LVM, hibernated Windows volumes, files over 4 GB and
 disks with 4K sectors.
 
-## Licenses of bundled software
+## License and disclaimer
 
-The app contains the Linux kernel and tools under the GPL and other licenses. If
-you distribute it, you must also offer their source code. The exact package
-versions are listed in `Contents/Resources/guest/manifest.json`; Alpine
-publishes the sources.
+AnyMount is free. Anyone may use, copy, change, share and even sell it, privately
+or commercially, under the [MIT License](LICENSE).
+
+**You use it entirely at your own risk.**
+
+- It is provided "as is", **without warranty of any kind**. Nobody promises that
+  it works, is free of errors, suits your purpose, or will be supported or updated.
+- The author and contributors are **not liable** for any claim, damage or loss
+  that comes from using it or being unable to use it. That includes lost or
+  damaged data, damaged disks or computers, downtime and lost income.
+- AnyMount writes directly to disks. **Keep a backup** of everything that matters
+  before you mount a disk.
+- You are responsible for having the right to open the disks you use it with, and
+  for following the laws that apply to you.
+- If you do not accept these terms, do not use AnyMount.
+
+This applies to every version, including those released before the license was
+added, as far as the law allows. If this summary and the [license](LICENSE)
+differ, the license counts.
+
+AnyMount is an independent project. It is not made, endorsed or supported by
+Apple, Microsoft, the Linux Foundation, Alpine Linux or anyone else whose
+products it works with. Their names and trademarks belong to them.
+
+### Software from others
+
+The app contains the Linux kernel and other programs under their own licenses,
+mostly the GPL. `Contents/Resources/Licenses` in the app has the license texts,
+and `THIRD-PARTY.txt` there lists every program with its license and exact
+source. If you pass the app on, you must follow those licenses too; the GPL also
+requires you to make the source code of its programs available.

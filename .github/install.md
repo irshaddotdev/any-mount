@@ -14,3 +14,10 @@ To use the `anymount` command as well:
 sudo mkdir -p /usr/local/bin
 sudo ln -sf /Applications/AnyMount.app/Contents/Helpers/anymount /usr/local/bin/anymount
 ```
+
+### Terms
+
+Free to use under the MIT License. It comes "as is", without warranty of any
+kind: you use it at your own risk, and the author is not liable for lost data,
+damaged disks or any other loss. Please read the
+[full terms](https://github.com/irshadelevision/any-mount#license-and-disclaimer).

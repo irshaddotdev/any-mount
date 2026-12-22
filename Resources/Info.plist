@@ -20,6 +20,8 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 irshadelevision. MIT License, no warranty.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>AnyMount shows the disks it mounts as network volumes.</string>
 	<key>NSRemovableVolumesUsageDescription</key>

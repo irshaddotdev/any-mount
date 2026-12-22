@@ -50,6 +50,24 @@ import Testing
         }
     }
 
+    @Test func about() throws {
+        About.show()
+        let window = try #require(NSApplication.shared.windows.first { $0.isVisible && $0.className.contains("About") }
+            ?? NSApplication.shared.windows.last { $0.isVisible })
+        defer { window.close() }
+        let view = try #require(window.contentView)
+        func texts(_ view: NSView) -> [String] {
+            [(view as? NSTextView)?.string].compactMap { $0 } + view.subviews.flatMap(texts)
+        }
+        #expect(texts(view).contains { $0.contains("without warranty of any kind") })
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        if let folder = ProcessInfo.processInfo.environment["ANYMOUNT_SNAPSHOTS"] {
+            try bitmap.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: folder).appending(path: "about.png"))
+        }
+    }
+
     @Test func passphraseAndError() throws {
         _ = try render("passphrase") {
             $0.volumes = Self.volumes

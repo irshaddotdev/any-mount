@@ -37,6 +37,7 @@ public struct PanelView: View {
             HStack {
                 Button("Open Disk Image…") { model.openImage() }
                 Spacer()
+                Button("About") { About.show() }
                 Button("Quit") { NSApplication.shared.terminate(nil) }
                     .help("Mounted volumes stay mounted.")
             }
