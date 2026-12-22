@@ -59,11 +59,20 @@ enum MountTable {
     }
 
     static func unmount(_ mountPoint: String, force: Bool) throws {
-        guard Darwin.unmount(mountPoint, force ? MNT_FORCE : 0) != 0 else { return }
-        switch errno {
-        case EBUSY: throw AnyMountError.busy(mountPoint)
-        case EINVAL, ENOENT: return  // no longer mounted
-        default: throw systemError("Could not unmount \(mountPoint)")
+        // macOS looks at new volumes in the background, which can keep one busy
+        // for a moment after every program is done with it.
+        let attempts = 20
+        for attempt in 1...attempts {
+            if Darwin.unmount(mountPoint, force ? MNT_FORCE : 0) == 0 {
+                if attempt > 1 { MountServer.log("unmounted at attempt \(attempt)") }
+                return
+            }
+            switch errno {
+            case EBUSY where attempt < attempts && !force: usleep(100_000)
+            case EBUSY: throw AnyMountError.busy(mountPoint)
+            case EINVAL, ENOENT: return  // no longer mounted
+            default: throw systemError("Could not unmount \(mountPoint)")
+            }
         }
     }
 
