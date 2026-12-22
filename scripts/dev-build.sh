@@ -3,4 +3,4 @@
 set -e
 cd "$(dirname "$0")/.."
 swift build --product anymount 2>&1 | grep -E 'error|warning:|Build complete' || true
-codesign -s - -f --entitlements anymount.entitlements .build/debug/anymount 2>/dev/null
+codesign -s - -f --entitlements Resources/anymount.entitlements .build/debug/anymount 2>/dev/null

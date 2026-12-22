@@ -21,8 +21,10 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
-        .executableTarget(name: "AnyMountApp", dependencies: ["AnyMountKit"]),
+        .target(name: "AnyMountUI", dependencies: ["AnyMountKit"]),
+        .executableTarget(name: "AnyMountApp", dependencies: ["AnyMountUI"]),
         .testTarget(name: "AnyMountKitTests", dependencies: ["AnyMountKit"]),
+        .testTarget(name: "AnyMountUITests", dependencies: ["AnyMountUI"]),
     ],
     swiftLanguageModes: [.v5]
 )

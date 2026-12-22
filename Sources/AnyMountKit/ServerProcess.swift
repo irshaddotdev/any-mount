@@ -88,10 +88,12 @@ enum ServerProcess {
     private static func helperPath() throws -> String {
         let own = URL(fileURLWithPath: executablePath()).resolvingSymlinksInPath()
         if own.lastPathComponent == "anymount" { return own.path }
-        let sibling = own.deletingLastPathComponent().appending(path: "anymount")
-        guard FileManager.default.isExecutableFile(atPath: sibling.path) else {
-            throw AnyMountError.message("The anymount program is missing from \(sibling.deletingLastPathComponent().path).")
+        let directory = own.deletingLastPathComponent()
+        // In the app bundle it has a folder of its own, or beside us when developing.
+        for candidate in ["../Helpers/anymount", "anymount"] {
+            let path = directory.appending(path: candidate).standardizedFileURL.path
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
         }
-        return sibling.path
+        throw AnyMountError.message("The anymount program is missing. Reinstall AnyMount.")
     }
 }
