@@ -339,10 +339,11 @@ public enum MountManager {
         do {
             let mountPoint = try mountWithDiskutil(name, options)
             return MountOutcome(
-                mountPoint: mountPoint, typeDescription: filesystem.displayName, readOnly: options.readOnly,
-                warnings: [])
+                mountPoint: mountPoint, typeDescription: filesystem.displayName,
+                readOnly: MountTable.isReadOnly(mountPoint), warnings: [])
         } catch {
             if case .image = target { try? detachImage(name) }
+            if filesystem.hasLinuxFallback { return nil }
             throw error
         }
     }

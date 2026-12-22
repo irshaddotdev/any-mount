@@ -382,6 +382,83 @@ def test_native_image(work):
     tool("check", image)
 
 
+def read_tree(top):
+    names = {}
+    for folder, _, files in os.walk(top):
+        for name in files:
+            if not name.startswith("._"):
+                path = os.path.join(folder, name)
+                with open(path, "rb") as f:
+                    names[unicodedata.normalize("NFC", os.path.relpath(path, top))] = f.read()
+    return names
+
+
+def test_compressed(work):
+    """SquashFS and EROFS, read-only by design. The fixtures come from Linux."""
+    top = f"{work}/mnt"
+    expected = {"hello": b"hello\n", "folder/Ünï 🙂": b"inner\n",
+                "numbers": "".join(f"{i}\n" for i in range(1, 100001)).encode()}
+    for name in ("squashfs", "erofs"):
+        image = f"{work}/{name}.img"
+        with gzip.open(f"{ROOT}/Tests/integration/fixtures/{name}.img.gz") as source, open(image, "wb") as f:
+            f.write(source.read())
+        assert "read-only" in tool("mount", image, "--at", top, "--no-browse").stdout
+        assert read_tree(top) == expected, f"{name}: {list(read_tree(top))}"
+        tool("unmount", image)
+
+
+def test_iso(work):
+    top, source = f"{work}/mnt", f"{work}/source"
+    os.makedirs(f"{source}/folder")
+    files = {"hello": b"hello\n", "folder/Ünï 🙂": b"inner\n", "big": os.urandom(3 << 20)}
+    for name, data in files.items():
+        with open(f"{source}/{name}", "wb") as f:
+            f.write(data)
+    image = f"{work}/plain.iso"
+    run("hdiutil", "makehybrid", "-quiet", "-iso", "-joliet", "-o", image, source)
+
+    # The way Linux installers are made: also a partitioned disk, for USB sticks.
+    hybrid = f"{work}/hybrid.iso"
+    shutil.copy(image, hybrid)
+    with open(hybrid, "r+b") as f:
+        f.seek(446)
+        f.write(struct.pack("<B3sB3sII", 0x80, b"\0\2\0", 0x17, b"\xff\xff\xff", 0, os.path.getsize(image) // 512))
+        f.seek(510)
+        f.write(b"\x55\xaa")
+
+    for path in (image, hybrid):
+        assert "read-only" in tool("mount", path, "--at", top, "--no-browse").stdout
+        assert read_tree(top) == files, f"{path}: {list(read_tree(top))}"
+        tool("unmount", path)
+        assert path not in run("hdiutil", "info").stdout, f"{path} is still attached"
+        done = tool("mount", path, "--linux", "--at", top, "--no-browse")
+        assert "read-only" in done.stdout and "may be missing" in done.stderr, done
+        assert read_tree(top)["big"] == files["big"]
+        tool("unmount", path)
+
+
+def test_udf(work):
+    image, top = image_in(work), f"{work}/mnt"
+    blank_image = blank(work, "udf", megabytes=200)[0]
+    os.rename(blank_image, image)
+    with Disk(image) as disk:
+        run("/sbin/newfs_udf", "-v", "Disc", "-r", "2.01", f"/dev/{disk}")
+    files = {"Ünï 🙂": b"hi", "folder/big": os.urandom(30 << 20)}
+    with Disk(image) as disk:
+        assert "read-only" not in tool("mount", disk, "--at", top, "--no-browse").stdout
+        os.mkdir(f"{top}/folder")
+        for name, data in files.items():
+            with open(f"{top}/{name}", "wb") as f:
+                f.write(data)
+        tool("unmount", disk)
+        run("/sbin/fsck_udf", "-n", f"/dev/{disk}")
+        for options in ([], ["--linux"]):
+            done = tool("mount", disk, "--at", top, "--no-browse", *options)
+            assert ("read-only" in done.stdout) == bool(options), done
+            assert read_tree(top) == files, f"{options}: {list(read_tree(top))}"
+            tool("unmount", disk)
+
+
 def test_raid(work):
     """A two-disk mirror, whole and with a member missing."""
     images, top = blank(work, "a", "b", megabytes=150), f"{work}/mnt"

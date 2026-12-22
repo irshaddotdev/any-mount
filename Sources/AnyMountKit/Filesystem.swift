@@ -3,9 +3,9 @@ import Foundation
 /// A filesystem or container format AnyMount can recognise.
 public enum Filesystem: String, Codable, Sendable, CaseIterable {
     // Read and written by macOS itself.
-    case fat, exfat, hfsplus, apfs
+    case fat, exfat, hfsplus, apfs, udf, iso9660
     // Mounted through the Linux guest.
-    case ntfs, ext2, ext3, ext4, btrfs, xfs, f2fs, jfs, nilfs2, squashfs, erofs, iso9660, udf
+    case ntfs, ext2, ext3, ext4, btrfs, xfs, f2fs, jfs, nilfs2, squashfs, erofs
     // Containers the guest opens first.
     case luks, bitlocker, lvm, raid
     // A disk with partitions rather than a filesystem.
@@ -17,11 +17,15 @@ public enum Filesystem: String, Codable, Sendable, CaseIterable {
 
     public var engine: Engine {
         switch self {
-        case .fat, .exfat, .hfsplus, .apfs: .native
+        case .fat, .exfat, .hfsplus, .apfs, .udf, .iso9660: .native
         case .swap, .zfs, .refs, .bcachefs: .unsupported
         default: .linux
         }
     }
+
+    /// Whether Linux may try, read-only, when macOS fails. Installer images that
+    /// double as partitioned disks can confuse macOS.
+    var hasLinuxFallback: Bool { self == .udf || self == .iso9660 }
 
     public var isEncrypted: Bool { self == .luks || self == .bitlocker }
 

@@ -32,6 +32,11 @@ enum MountTable {
         })
     }
 
+    static func isReadOnly(_ mountPoint: String) -> Bool {
+        var info = statfs()
+        return statfs(mountPoint, &info) == 0 && info.f_flags & UInt32(MNT_RDONLY) != 0
+    }
+
     /// Mounts the guest's export through its two unix sockets.
     static func mountNFS(sockets: Session, at mountPoint: String, readOnly: Bool, browse: Bool) throws {
         var options = [

@@ -9,7 +9,7 @@ struct AnyMount: AsyncParsableCommand {
         discussion: """
             NTFS, ext2/3/4, Btrfs, XFS, F2FS, JFS, NILFS2 and more, including LUKS, BitLocker, LVM and \
             Linux RAID, open through the real Linux drivers in a small, isolated virtual machine. FAT, \
-            FAT32 and exFAT use macOS's own drivers.
+            FAT32, exFAT, UDF and ISO images use macOS's own drivers.
             """,
         version: "0.1.0",
         subcommands: [List.self, Mount.self, Unmount.self, Check.self, Create.self],

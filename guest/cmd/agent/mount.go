@@ -182,17 +182,18 @@ func fixedOptions(options string) func(*request) string {
 // drivers is keyed by blkid's TYPE.
 var drivers = map[string]driver{
 	// windows_names refuses names Windows could not open again.
-	"ntfs":     {kernelName: "ntfs3", options: ownerOptions("dmask=0022,fmask=0022,iocharset=utf8,windows_names")},
-	"vfat":     {kernelName: "vfat", options: ownerOptions("umask=0022,utf8=1,shortname=mixed")},
-	"ext2":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro")},
-	"ext3":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
-	"ext4":     {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
-	"xfs":      {kernelName: "xfs", options: fixedOptions("nouuid"), noReplay: "norecovery"},
-	"btrfs":    {kernelName: "btrfs", noReplay: "rescue=nologreplay"},
-	"f2fs":     {kernelName: "f2fs"},
-	"jfs":      {kernelName: "jfs", options: fixedOptions("iocharset=utf8")},
-	"nilfs2":   {kernelName: "nilfs2", noReplay: "norecovery"},
-	"udf":      {kernelName: "udf", options: ownerOptions("iocharset=utf8")},
+	"ntfs":   {kernelName: "ntfs3", options: ownerOptions("dmask=0022,fmask=0022,iocharset=utf8,windows_names")},
+	"vfat":   {kernelName: "vfat", options: ownerOptions("umask=0022,utf8=1,shortname=mixed")},
+	"ext2":   {kernelName: "ext4", options: fixedOptions("errors=remount-ro")},
+	"ext3":   {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
+	"ext4":   {kernelName: "ext4", options: fixedOptions("errors=remount-ro"), noReplay: "noload"},
+	"xfs":    {kernelName: "xfs", options: fixedOptions("nouuid"), noReplay: "norecovery"},
+	"btrfs":  {kernelName: "btrfs", noReplay: "rescue=nologreplay"},
+	"f2fs":   {kernelName: "f2fs"},
+	"jfs":    {kernelName: "jfs", options: fixedOptions("iocharset=utf8")},
+	"nilfs2": {kernelName: "nilfs2", noReplay: "norecovery"},
+	// Writing UDF corrupted folders in testing. macOS does that well itself.
+	"udf":      {kernelName: "udf", readOnly: true, options: ownerOptions("iocharset=utf8")},
 	"iso9660":  {kernelName: "iso9660", readOnly: true, options: ownerOptions("iocharset=utf8")},
 	"squashfs": {kernelName: "squashfs", readOnly: true},
 	"erofs":    {kernelName: "erofs", readOnly: true},
@@ -221,6 +222,8 @@ func (m *activeMount) mountFilesystem(target *volume, req *request) error {
 		if err := command("btrfs", "device", "scan"); err != nil {
 			return err
 		}
+	case "iso9660":
+		m.warn("Accented letters may be missing from file names, because macOS could not open this disc itself.")
 	case "jfs":
 		// Unlike the others, this driver leaves replaying the journal to its
 		// checker. If that fails, so does mounting for writing, handled below.
