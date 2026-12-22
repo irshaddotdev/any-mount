@@ -1,5 +1,12 @@
 # Changes
 
+## 0.1.1
+
+- The app has an icon: a mountain on a disk drive, with a dark version.
+
+Real USB drives and BitLocker disks have still not been tested, so try it first
+with a disk you have a backup of.
+
 ## 0.1.0
 
 First release, for Macs with Apple silicon and macOS 14 or later.

@@ -32,6 +32,11 @@ app: guest swift
 	cp "$$(swift build -c release --show-bin-path)/AnyMountApp" $(CONTENTS)/MacOS/
 	cp "$$(swift build -c release --show-bin-path)/anymount" $(CONTENTS)/Helpers/
 	cp -R build/guest $(CONTENTS)/Resources/guest
+	@# AppIcon.icon opens in Icon Composer, which comes with Xcode.
+	xcrun actool Resources/AppIcon.icon --compile $(CONTENTS)/Resources --app-icon AppIcon \
+		--platform macosx --minimum-deployment-target 14.0 \
+		--output-partial-info-plist build/icon.plist --output-format human-readable-text --errors
+	@test -f $(CONTENTS)/Resources/Assets.car -a -f $(CONTENTS)/Resources/AppIcon.icns
 	codesign --force --options runtime --sign "$(IDENTITY)" \
 		--entitlements Resources/anymount.entitlements $(CONTENTS)/Helpers/anymount
 	codesign --force --options runtime --sign "$(IDENTITY)" $(APP)
