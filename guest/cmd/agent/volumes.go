@@ -1,0 +1,193 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// volume is a block device that holds something mountable.
+type volume struct {
+	Name      string `json:"name"` // "vda1", or "group/volume" for LVM
+	FSType    string `json:"fsType"`
+	Label     string `json:"label,omitempty"`
+	UUID      string `json:"uuid,omitempty"`
+	Encrypted bool   `json:"encrypted,omitempty"`
+	path      string
+}
+
+const lvmConfig = "activation{udev_sync=0 udev_rules=0 verify_udev_operations=1} " +
+	"devices{obtain_device_list_from_udev=0 use_devicesfile=0} global{use_lvmpolld=0} backup{backup=0 archive=0}"
+
+func lvm(args ...string) error {
+	return command("lvm", append(args, "--config", lvmConfig)...)
+}
+
+// scan assembles RAID arrays and LVM groups, then lists what can be mounted.
+func scan() ([]*volume, error) {
+	var out []*volume
+	raid, group := false, false
+	inspect := func() error {
+		out, raid, group = nil, false, false
+		devices, err := blockDevices()
+		if err != nil {
+			return err
+		}
+		for _, device := range devices {
+			tags, err := probe(device)
+			if err != nil {
+				return err
+			}
+			switch tags["TYPE"] {
+			case "", "swap":
+				continue
+			case "linux_raid_member":
+				raid = true
+				continue
+			case "LVM2_member":
+				group = true
+				continue
+			}
+			// A device that something else is stacked on is not itself a target.
+			if hasHolders(device) && tags["USAGE"] != "crypto" {
+				continue
+			}
+			out = append(out, &volume{
+				Name: displayName(device), path: device, FSType: tags["TYPE"],
+				Label: tags["LABEL"], UUID: tags["UUID"],
+				Encrypted: tags["USAGE"] == "crypto",
+			})
+		}
+		return nil
+	}
+	if err := inspect(); err != nil {
+		return nil, err
+	}
+	if raid {
+		for _, module := range []string{"raid1", "raid0", "raid10", "raid456"} {
+			modprobe(module)
+		}
+		// A degraded array still assembles; mdadm's exit code is not useful here.
+		command("mdadm", "--assemble", "--scan", "--no-degraded")
+		if err := inspect(); err != nil {
+			return nil, err
+		}
+	}
+	if group {
+		if err := modprobe("dm_mod"); err != nil {
+			return nil, err
+		}
+		if err := lvm("vgchange", "-ay"); err != nil {
+			return nil, err
+		}
+		if err := inspect(); err != nil {
+			return nil, err
+		}
+	}
+	out = mergeMultiDevice(out)
+	return out, nil
+}
+
+// mergeMultiDevice keeps one entry per filesystem when several devices carry
+// the same one, as btrfs does.
+func mergeMultiDevice(volumes []*volume) []*volume {
+	seen := map[string]bool{}
+	out := volumes[:0]
+	for _, v := range volumes {
+		if v.FSType == "btrfs" {
+			if seen[v.UUID] {
+				continue
+			}
+			seen[v.UUID] = true
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func blockDevices() ([]string, error) {
+	entries, err := os.ReadDir("/sys/class/block")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "vd") || strings.HasPrefix(name, "md") || strings.HasPrefix(name, "dm-") {
+			out = append(out, "/dev/"+name)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func hasHolders(device string) bool {
+	entries, _ := os.ReadDir(filepath.Join("/sys/class/block", filepath.Base(device), "holders"))
+	return len(entries) > 0
+}
+
+// displayName turns device-mapper nodes back into "group/volume" names.
+func displayName(device string) string {
+	base := filepath.Base(device)
+	raw, err := os.ReadFile(filepath.Join("/sys/class/block", base, "dm/name"))
+	if err != nil {
+		return base
+	}
+	return lvmName(strings.TrimSpace(string(raw)))
+}
+
+// lvmName decodes a device-mapper name: a single dash separates group from
+// volume, and a doubled dash is a literal one.
+func lvmName(name string) string {
+	const placeholder = "\x00"
+	name = strings.ReplaceAll(name, "--", placeholder)
+	name = strings.Replace(name, "-", "/", 1)
+	return strings.ReplaceAll(name, placeholder, "-")
+}
+
+// probe reads filesystem signatures straight from the device.
+func probe(device string) (map[string]string, error) {
+	cmd := exec.Command("blkid", "-p", "-o", "export", device)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	tags := map[string]string{}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 2 {
+			return tags, nil // nothing recognised
+		}
+		return nil, fmt.Errorf("blkid %s: %v %s", device, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			tags[key] = unescapeBlkid(value)
+		}
+	}
+	return tags, nil
+}
+
+// unescapeBlkid undoes the backslash quoting of "blkid -o export".
+func unescapeBlkid(value string) string {
+	var out strings.Builder
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\\' && i+1 < len(value) {
+			i++
+		}
+		out.WriteByte(value[i])
+	}
+	return out.String()
+}
+
+func command(name string, args ...string) error {
+	out, err := exec.Command(name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %v: %s", name, err, bytes.TrimSpace(out))
+	}
+	return nil
+}
