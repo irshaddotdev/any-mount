@@ -12,20 +12,25 @@ import concurrent.futures
 import errno
 import fcntl
 import glob
+import gzip
 import hashlib
 import json
 import mmap
 import os
+import plistlib
 import random
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import traceback
 import unicodedata
+import uuid
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOL = os.environ.get("ANYMOUNT", os.path.join(ROOT, ".build/debug/anymount"))
@@ -40,9 +45,9 @@ FORMATS = {  # name: (image size, features)
 }
 
 
-def run(*argv, stdin=None, ok=True, timeout=30):
+def run(*argv, stdin=None, ok=True, timeout=30, env=None):
     try:
-        done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise AssertionError(f"{' '.join(argv)} took over {timeout} s\n{stuck_processes()}") from None
     if ok and done.returncode != 0:
@@ -76,14 +81,24 @@ def expect_failure(text, *argv, **kwargs):
 class Disk:
     """A disk image attached as a block device, the way a USB drive appears."""
 
-    def __init__(self, image, readonly=False):
-        argv = ["hdiutil", "attach", "-nomount", "-imagekey", "diskimage-class=CRawDiskImage", image]
-        self.name = run(*argv, *(["-readonly"] if readonly else [])).stdout.split()[0].removeprefix("/dev/")
+    def __init__(self, image, *options, automount=False):
+        argv = ["hdiutil", "attach", "-imagekey", "diskimage-class=CRawDiskImage", image, *options]
+        self.name = run(*argv, *([] if automount else ["-nomount"])).stdout.split()[0].removeprefix("/dev/")
 
     def __enter__(self):
         return self.name
 
+    def unplug(self):
+        """Makes the disk vanish while in use, by ending the process behind it."""
+        images = plistlib.loads(run("hdiutil", "info", "-plist").stdout.encode())["images"]
+        [helper] = [image["hdid-pid"] for image in images
+                    if any(entity["dev-entry"] == f"/dev/{self.name}" for entity in image["system-entities"])]
+        os.kill(helper, signal.SIGKILL)
+        self.name = None
+
     def __exit__(self, *_):
+        if self.name is None:
+            return
         for _ in range(20):
             if run("hdiutil", "detach", self.name, ok=False).returncode == 0:
                 return
@@ -94,6 +109,91 @@ class Disk:
 def image_in(work):
     """A path no other test uses, since "list" shows only the file name."""
     return f"{work}/{os.path.basename(work)}.img"
+
+
+def blank(work, *names, megabytes):
+    paths = [f"{work}/{os.path.basename(work)}-{name}.img" for name in names]
+    for path in paths:
+        with open(path, "wb") as f:
+            f.truncate(megabytes << 20)
+    return paths
+
+
+def lay_out(work, images, script):
+    """Prepares disks with a shell script run as root inside the guest.
+
+    It boots the normal guest with the script layered on top, which hands over
+    to the agent when done. That gives us RAID, LVM and the like without needing
+    a Linux machine to make them.
+    """
+    guest, overlay = f"{work}/guest", f"{work}/overlay"
+    os.makedirs(guest, exist_ok=True)
+    os.makedirs(overlay, exist_ok=True)
+    init = f"""#!/bin/sh
+export PATH=/usr/bin
+b=busybox
+$b mount -t proc proc /proc; $b mount -t sysfs sys /sys; $b mount -t devtmpfs dev /dev
+for m in virtio_blk virtio_rng dm_mod dm_crypt raid1 ext4 xfs btrfs; do modprobe $m; done
+C='activation{{udev_sync=0 udev_rules=0}} devices{{obtain_device_list_from_udev=0 use_devicesfile=0}}'
+seed() {{ $b mount $1 /mnt && echo $2 > /mnt/hello; $b umount /mnt; }}
+( set -ex
+{script}
+) && echo LAID OUT > /dev/console
+exec /agent
+"""
+    with open(f"{overlay}/init", "w") as f:
+        f.write(init)
+    os.chmod(f"{overlay}/init", 0o755)
+    shutil.copy(f"{ROOT}/build/agent", f"{overlay}/agent")
+    os.chmod(f"{overlay}/agent", 0o755)
+    archive = subprocess.run(["cpio", "-o", "-H", "newc"], cwd=overlay, input=b"init\nagent\n", capture_output=True).stdout
+    source = os.environ["ANYMOUNT_GUEST_DIR"]
+    shutil.copy(f"{source}/kernel", guest)
+    with open(f"{source}/initrd", "rb") as base, open(f"{guest}/initrd", "wb") as out:
+        out.write(base.read() + gzip.compress(archive, 1))
+    # Mounting may or may not succeed here; the layout is what counts.
+    top = f"{work}/setup"
+    tool("mount", *images, "--at", top, "--no-browse", ok=False, stdin="", env={**os.environ, "ANYMOUNT_GUEST_DIR": guest})
+    if os.path.ismount(top):
+        tool("unmount", top)
+    first = images[0]
+    log_name = f"image-{hashlib.sha256(first.encode()).hexdigest()[:12]}" if first.startswith("/") else first
+    with open(os.path.expanduser(f"~/.anymount/logs/{log_name}.log")) as f:
+        log = f.read()
+    assert "LAID OUT" in log, f"preparing the disks failed:\n{log}"
+
+
+def write_gpt(path, partitions):
+    """Writes a partition table: [(type GUID, first MiB, size in MiB), ...]."""
+    sectors = os.path.getsize(path) // 512
+    entries = b""
+    for index, (kind, first, size) in enumerate(partitions):
+        start = first * 2048
+        entries += struct.pack("<16s16sQQQ72s", uuid.UUID(kind).bytes_le, uuid.UUID(int=index + 1).bytes_le,
+                               start, start + size * 2048 - 1, 0, f"part{index + 1}".encode("utf-16-le"))
+    entries = entries.ljust(128 * 128, b"\0")
+
+    def head(own, other, table):
+        def pack(crc):
+            return struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, crc, 0, own, other, 34, sectors - 34,
+                               uuid.UUID(int=99).bytes_le, table, 128, 128, zlib.crc32(entries))
+        return pack(zlib.crc32(pack(0))).ljust(512, b"\0")
+
+    protective = bytes(446) + struct.pack("<B3sB3sII", 0, b"\0\2\0", 0xEE, b"\xff" * 3, 1, sectors - 1)
+    with open(path, "r+b") as f:
+        f.write(protective.ljust(510, b"\0") + b"\x55\xaa" + head(1, sectors - 1, 2) + entries)
+        f.seek((sectors - 33) * 512)
+        f.write(entries + head(sectors - 1, 1, sectors - 33))
+
+
+def check_hello(target, top, want, *options, **kwargs):
+    """Mounts, reads the marker, writes, and unmounts."""
+    tool("mount", *target, "--at", top, "--no-browse", *options, **kwargs)
+    with open(f"{top}/hello") as f:
+        assert f.read().strip() == want
+    with open(f"{top}/written", "w") as f:
+        f.write("ok")
+    tool("unmount", top)
 
 
 def digest(path):
@@ -280,6 +380,190 @@ def test_native_image(work):
     tool("unmount", image)
     assert image not in run("hdiutil", "info").stdout, "the image is still attached"
     tool("check", image)
+
+
+def test_raid(work):
+    """A two-disk mirror, whole and with a member missing."""
+    images, top = blank(work, "a", "b", megabytes=150), f"{work}/mnt"
+    lay_out(work, images, """
+mdadm --create /dev/md77 --run --metadata=1.2 --level=1 --raid-devices=2 /dev/vda /dev/vdb
+mke2fs -q -t ext4 -L Mirror /dev/md77; seed /dev/md77 raid; mdadm --stop /dev/md77""")
+    check_hello(images, top, "raid")
+    expect_failure("RAID", "mount", images[0])
+
+
+def test_btrfs_pool(work):
+    """A Btrfs filesystem that spans two disks."""
+    images, top = blank(work, "a", "b", megabytes=300), f"{work}/mnt"
+    lay_out(work, images, """
+mkfs.btrfs -q -f -L Pool -d raid1 -m raid1 /dev/vda /dev/vdb; btrfs device scan; seed /dev/vda pool""")
+    check_hello(images, top, "pool")
+    expect_failure("more disks", "mount", images[0])
+
+
+def test_lvm(work):
+    """An LVM group with two volumes, chosen by name or label."""
+    images, top = blank(work, "a", megabytes=400), f"{work}/mnt"
+    lay_out(work, images, """
+lvm pvcreate --config "$C" /dev/vda; lvm vgcreate --config "$C" am-test /dev/vda
+lvm lvcreate --config "$C" -n root -L 120m am-test; lvm lvcreate --config "$C" -n my-home -L 120m am-test
+mke2fs -q -t ext4 -L Root /dev/mapper/am--test-root; seed /dev/mapper/am--test-root root
+mkfs.btrfs -q -L Home /dev/mapper/am--test-my--home; seed /dev/mapper/am--test-my--home home
+lvm vgchange --config "$C" -an am-test""")
+    expect_failure("am-test/my-home", "mount", images[0])
+    check_hello(images, top, "root", "--volume", "am-test/root")
+    check_hello(images, top, "home", "--volume", "Home")
+    expect_failure("am-test/root", "mount", images[0], "--volume", "nope")
+    tool("check", images[0], "--volume", "am-test/my-home")
+
+
+def test_encrypted_lvm(work):
+    """LUKS around LVM, as Linux installers set it up."""
+    images, top = blank(work, "a", megabytes=300), f"{work}/mnt"
+    lay_out(work, images, """
+printf secret | cryptsetup luksFormat -q --type luks2 --pbkdf-memory 65536 /dev/vda -
+printf secret | cryptsetup open /dev/vda box -
+lvm pvcreate --config "$C" /dev/mapper/box; lvm vgcreate --config "$C" vault /dev/mapper/box
+lvm lvcreate --config "$C" -n root -L 120m vault; mkfs.xfs -q -f /dev/mapper/vault-root || mke2fs -q -t ext4 /dev/mapper/vault-root
+seed /dev/mapper/vault-root vault; lvm vgchange --config "$C" -an vault; cryptsetup close box""")
+    check_hello(images, top, "vault", "--passphrase-stdin", stdin="secret\n")
+
+
+def test_partitions(work):
+    """A partitioned disk, as a device and as an image file."""
+    (image,), top = blank(work, "a", megabytes=700), f"{work}/mnt"
+    write_gpt(image, [
+        ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", 1, 40),
+        ("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", 41, 200),
+        ("0FC63DAF-8483-4772-8E79-3D69D8477DE4", 241, 400),
+    ])
+    lay_out(work, [image], """
+mkfs.fat -F 32 /dev/vda1; mkntfs -Q -F -L Windows /dev/vda2; mkfs.xfs -q -f -L Linux /dev/vda3; seed /dev/vda3 linux""")
+    check_hello([image], top, "linux", "--volume", "vda3")
+    expect_failure("Windows", "mount", image)
+    with Disk(image) as disk:
+        expect_failure("Name one", "mount", disk)
+        listing = tool("list").stdout
+        assert re.search(rf"{disk}s2 .*NTFS +Windows", listing), listing
+        assert re.search(rf"{disk}s3 .*XFS", listing), listing
+        check_hello([f"{disk}s3"], top, "linux")
+        tool("mount", f"{disk}s2", "--at", top, "--no-browse")
+        with open(f"{top}/from mac.txt", "w") as f:
+            f.write("hello Windows")
+        tool("unmount", f"/dev/{disk}s2")
+
+
+def test_takeover(work):
+    """macOS mounts NTFS read-only by itself; mounting it makes it writable."""
+    image, top = image_in(work), f"{work}/mnt"
+    label = "AM" + os.urandom(3).hex()
+    tool("create", image, "--size", "100m", "--fs", "ntfs", "--label", label)
+    with Disk(image, automount=True) as disk:
+        for _ in range(50):
+            if os.path.ismount(f"/Volumes/{label}"):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("macOS did not mount the volume by itself")
+        assert "read-only by macOS" in tool("list").stdout
+        tool("mount", disk, "--at", top, "--no-browse")
+        assert not os.path.ismount(f"/Volumes/{label}")
+        with open(f"{top}/f", "w") as f:
+            f.write("writable")
+        tool("unmount", disk)
+
+
+def unplug(work, name):
+    """Pulls a disk out in the middle of writing and checks what is left of it."""
+    image, top = f"{work}/{os.path.basename(work)}-{name}.img", f"{work}/{name}"
+    tool("create", image, "--size", "400m", "--fs", name)
+    attached = Disk(image)
+    with attached as disk:
+        tool("mount", disk, "--at", top, "--no-browse")
+        with open(f"{top}/saved", "w") as f:
+            f.write("safe")
+        time.sleep(5)
+        with open(f"{top}/unsaved", "wb") as f:
+            f.write(os.urandom(5 << 20))
+        attached.unplug()
+        started = time.time()
+        while os.path.ismount(top) or os.path.exists(os.path.expanduser(f"~/.anymount/run/{disk}")):
+            assert time.time() - started < 20, f"{name}: still mounted 20 s after the disk went away"
+            time.sleep(0.1)
+
+    # Read-only, the journal stays as it is, so recent files may be missing, but
+    # not without saying so.
+    mounted = tool("mount", image, "--at", top, "--no-browse", "--read-only")
+    if not os.path.exists(f"{top}/saved"):
+        assert "may be missing" in mounted.stdout + mounted.stderr, f"{name}: files are missing without a warning"
+    tool("unmount", image)
+
+    mounted = tool("mount", image, "--at", top, "--no-browse").stdout
+    with open(f"{top}/saved") as f:
+        assert f.read() == "safe", f"{name}: saved data was lost"
+    tool("unmount", image)
+    # Linux filesystems replay their journal. NTFS may need chkdsk, and must not
+    # be written to until then.
+    if name == "ntfs":
+        clean = tool("check", image, ok=False).returncode == 0
+        assert clean or "read-only" in mounted, "a damaged NTFS volume was mounted writable"
+        return
+    assert "read-only" not in mounted, f"{name}: {mounted}"
+    if name != "nilfs2":  # has no checker
+        tool("check", image)
+
+
+def test_unplugged(work):
+    """Pulling the disk out must not hang the Mac or ruin the filesystem."""
+    for name in ("ext4", "ntfs", "jfs"):
+        unplug(work, name)
+
+
+def test_unplugged_more(work):
+    for name in ("xfs", "btrfs", "f2fs", "nilfs2"):
+        unplug(work, name)
+
+
+def test_large_sectors(work):
+    """Many large hard disks have 4096-byte sectors."""
+    top = f"{work}/mnt"
+    images = blank(work, "ext4", "ntfs", megabytes=300)
+    formats = ["mke2fs -q -t ext4 -b 4096 /dev/vda", "mkntfs -Q -F /dev/vda"]
+    for image, command in zip(images, formats):
+        with Disk(image, "-blocksize", "4096") as disk:
+            lay_out(work, [disk], f"[ $($b cat /sys/block/vda/queue/logical_block_size) = 4096 ]\n{command}")
+            tool("mount", disk, "--at", top, "--no-browse")
+            data = os.urandom(5 << 20)
+            with open(f"{top}/f", "wb") as f:
+                f.write(data)
+            tool("unmount", disk)
+            tool("mount", disk, "--at", top, "--no-browse")
+            with open(f"{top}/f", "rb") as f:
+                assert f.read() == data
+            tool("unmount", disk)
+            tool("check", disk)
+
+
+def test_huge_file(work):
+    """Offsets beyond 4 GiB, which 32-bit mistakes would wrap around."""
+    image, top = image_in(work), f"{work}/mnt"
+    for name in ("ntfs", "ext4"):
+        tool("create", image, "--size", "8g", "--fs", name)
+        tool("mount", image, "--at", top, "--no-browse")
+        with open(f"{top}/huge", "wb") as f:
+            for offset in (0, (4 << 30) - 3, 5 << 30):
+                f.seek(offset)
+                f.write(b"mark%d" % offset)
+        tool("unmount", image)
+        tool("mount", image, "--at", top, "--no-browse", "--read-only")
+        assert os.path.getsize(f"{top}/huge") == (5 << 30) + len(b"mark%d" % (5 << 30))
+        with open(f"{top}/huge", "rb") as f:
+            for offset in (0, (4 << 30) - 3, 5 << 30):
+                f.seek(offset)
+                want = b"mark%d" % offset
+                assert f.read(len(want)) == want
+        tool("unmount", image)
+        os.unlink(image)
 
 
 def test_other_disks(work):
