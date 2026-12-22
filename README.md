@@ -84,9 +84,16 @@ Writing to it in that state could destroy data. Restart Windows (rather than
 shutting it down) or run `chkdsk /f` there. File names that Windows cannot open,
 such as `a:b`, are refused.
 
-**File owners on Linux disks.** You can read and change everything regardless of
-owner. New files belong to root, unless you say who should own them:
-`--owner 1000` is the first user on most Linux systems.
+**What you can do with files.** On every filesystem marked as writable above you
+can open, edit, save, rename and delete files, and run scripts, programs and Mac
+apps straight from the disk. On ext4 and other Linux filesystems a script runs
+only if it is marked as a program, as on Linux: `chmod +x FILE` does that.
+
+**File owners on Linux disks.** On the Mac all files look like your own, and you
+can change them whoever owns them. On the disk they keep their Linux owner when
+you edit them. New files belong to root there, and so do files that an app saves
+by replacing the old one, as many Mac apps do. If you use the disk with Linux
+too, say who should own them: `--owner 1000` is the first user on most systems.
 
 **One volume at a time per disk.** To use another partition of the same disk,
 unmount the first. Arrays that span several disks can only be mounted from the

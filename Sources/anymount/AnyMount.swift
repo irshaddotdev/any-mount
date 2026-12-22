@@ -14,7 +14,7 @@ struct AnyMount: AsyncParsableCommand {
             Free to use under the MIT License, without any warranty. Use it at your own risk, and keep a \
             backup of every disk that matters.
             """,
-        version: "0.1.2",  // the only place to change it; see the Makefile
+        version: "0.1.3",  // the only place to change it; see the Makefile
         subcommands: [List.self, Mount.self, Unmount.self, Check.self, Create.self],
         defaultSubcommand: List.self
     )

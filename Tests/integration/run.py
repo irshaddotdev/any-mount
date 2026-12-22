@@ -138,7 +138,8 @@ C='activation{{udev_sync=0 udev_rules=0}} devices{{obtain_device_list_from_udev=
 seed() {{ $b mount $1 /mnt && echo $2 > /mnt/hello; $b umount /mnt; }}
 ( set -ex
 {script}
-) && echo LAID OUT > /dev/console
+)
+[ $? = 0 ] && echo LAID OUT > /dev/console
 exec /agent
 """
     with open(f"{overlay}/init", "w") as f:
@@ -303,6 +304,85 @@ def verify(top, files, features):
         assert os.stat(f"{top}/script.sh").st_mode & 0o777 == 0o750
 
 
+# What Finder and document-based apps ask before they let you do something, and
+# how they save: all through Foundation, which has its own ideas about access.
+FOUNDATION = """
+ObjC.import('Foundation')
+function run([top]) {
+    const fm = $.NSFileManager.defaultManager, path = top + '/app document.txt', failed = []
+    const check = (what, ok) => { if (!ok) failed.push(what) }
+    const save = (text, atomically) => $(text).writeToFileAtomicallyEncodingError(path, atomically, 4, null)
+    const load = () => ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, 4, null))
+    check('create', save('one', false))
+    check('save atomically', save('two', true) && load() === 'two')
+    check('readable', fm.isReadableFileAtPath(path))
+    check('writable', fm.isWritableFileAtPath(path))
+    check('deletable', fm.isDeletableFileAtPath(path))
+    check('folder writable', fm.isWritableFileAtPath(top))
+    $('three').writeToFileAtomicallyEncodingError(top + '/app draft.txt', false, 4, null)
+    check('replace item', fm.replaceItemAtURLWithItemAtURLBackupItemNameOptionsResultingItemURLError(
+        $.NSURL.fileURLWithPath(path), $.NSURL.fileURLWithPath(top + '/app draft.txt'), $(), 0, null, null)
+        && load() === 'three')
+    check('copy', fm.copyItemAtPathToPathError(path, top + '/app copy.txt', null))
+    check('move', fm.moveItemAtPathToPathError(top + '/app copy.txt', top + '/app moved.txt', null))
+    check('delete', fm.removeItemAtPathError(top + '/app moved.txt', null) && fm.removeItemAtPathError(path, null))
+    return failed.length ? 'failed: ' + failed.join(', ') : 'ok'
+}
+"""
+
+
+def program(work):
+    """A small compiled program with a library beside it."""
+    folder = f"{work}/program"
+    os.makedirs(folder)
+    with open(f"{folder}/lib.c", "w") as f:
+        f.write("int answer(void) { return 42; }\n")
+    with open(f"{folder}/main.c", "w") as f:
+        f.write('#include <stdio.h>\nint answer(void);\nint main(void) { printf("%d\\n", answer()); }\n')
+    run("cc", "-dynamiclib", "-o", f"{folder}/libanswer.dylib", f"{folder}/lib.c", "-install_name", "@rpath/libanswer.dylib")
+    run("cc", "-o", f"{folder}/main", f"{folder}/main.c", f"{folder}/libanswer.dylib", "-rpath", "@executable_path")
+    return folder
+
+
+def use(top, work):
+    """Runs programs from the volume and works on it like Mac apps do."""
+    with open(f"{top}/run me.sh", "w") as f:
+        f.write('#!/bin/sh\necho "ran $1"\n')
+    os.chmod(f"{top}/run me.sh", 0o755)
+    assert os.access(f"{top}/run me.sh", os.R_OK | os.W_OK | os.X_OK), "a script is not executable"
+    assert run(f"{top}/run me.sh", "here").stdout == "ran here\n"
+
+    source = program(work)
+    shutil.copytree(source, f"{top}/program")
+    assert run(f"{top}/program/main").stdout == "42\n"
+    # Compile on the volume itself, then run the result.
+    run("cc", "-o", f"{top}/program/again", f"{top}/program/main.c", f"{top}/program/libanswer.dylib", "-rpath", "@executable_path")
+    assert run(f"{top}/program/again").stdout == "42\n"
+
+    done = run("osascript", "-l", "JavaScript", "-e", FOUNDATION, top)
+    assert done.stdout == "ok\n", done.stdout + done.stderr
+
+    run("sed", "-i", "", "s/ran/did/", f"{top}/run me.sh")
+    assert run(f"{top}/run me.sh", "it").stdout == "did it\n", "not executable after an edit"
+
+    repository = f"{top}/repository"
+    git = ["git", "-C", repository, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    # git refuses to work in a folder that seems to belong to somebody else.
+    assert os.stat(top).st_uid == os.stat(f"{top}/run me.sh").st_uid == os.getuid()
+    run("git", "init", "-q", repository)
+    for text in ("one", "two"):
+        with open(f"{repository}/file", "w") as f:
+            f.write(text)
+        run(*git, "add", ".")
+        run(*git, "commit", "-qm", text)
+    assert run(*git, "log", "--format=%s").stdout == "two\none\n"
+    assert run(*git, "status", "--porcelain").stdout == ""
+    for name in ("program", "repository"):
+        shutil.rmtree(f"{top}/{name}")
+    os.remove(f"{top}/run me.sh")
+    shutil.rmtree(source)
+
+
 def filesystem_test(name, *mount_options):
     size, features = FORMATS[name]
     native = name in ("fat32", "exfat") and not mount_options
@@ -314,6 +394,7 @@ def filesystem_test(name, *mount_options):
             tool("mount", disk, "--at", top, "--no-browse", *mount_options)
             files = populate(top, features)
             verify(top, files, features)
+            use(top, work)
             free = shutil.disk_usage(top)
             assert 200 << 20 < free.total < 420 << 20, f"odd capacity {free}"
             tool("unmount", disk)
@@ -450,6 +531,7 @@ def test_udf(work):
         for name, data in files.items():
             with open(f"{top}/{name}", "wb") as f:
                 f.write(data)
+        use(top, work)
         tool("unmount", disk)
         run("/sbin/fsck_udf", "-n", f"/dev/{disk}")
         for options in ([], ["--linux"]):
@@ -792,18 +874,93 @@ def test_hibernated_windows(work):
 
 
 def test_owner(work):
-    """--owner makes new files belong to that Unix user."""
-    image, top = image_in(work), f"{work}/mnt"
-    tool("create", image, "--size", "200m", "--fs", "ext4")
-    tool("mount", image, "--at", top, "--no-browse")
-    os.mkdir(f"{top}/home")
-    os.chmod(f"{top}/home", 0o777)
-    tool("unmount", image)
+    """--owner makes new files belong to that Unix user, seen from Linux."""
+    [image] = blank(work, "owner", megabytes=200)
+    top = f"{work}/mnt"
+    lay_out(work, [image], "mke2fs -q -t ext4 /dev/vda; $b mount /dev/vda /mnt; $b mkdir -m 777 /mnt/home; $b umount /mnt")
     tool("mount", image, "--at", top, "--no-browse", "--owner", "1000:1001")
     open(f"{top}/home/mine", "w").close()
-    info = os.stat(f"{top}/home/mine")
-    assert (info.st_uid, info.st_gid) == (1000, 1001), info
+    assert os.stat(f"{top}/home/mine").st_uid == os.getuid(), "on the Mac everything should look like your own"
     tool("unmount", image)
+    lay_out(work, [image], "$b mount /dev/vda /mnt; [ $($b stat -c %u:%g /mnt/home/mine) = 1000:1001 ]; $b umount /mnt")
+
+
+def test_other_users_files(work):
+    """A disk from a Linux machine, with private files of a user there."""
+    [image] = blank(work, "home", megabytes=200)
+    top = f"{work}/mnt"
+    lay_out(work, [image], """mke2fs -q -t ext4 /dev/vda; $b mount /dev/vda /mnt; h=/mnt/home/ann
+$b mkdir -p $h; echo private > $h/notes; echo locked > $h/locked
+for n in tool secret plain; do printf '#!/bin/sh\\necho %s\\n' $n > $h/$n; done
+$b chmod 600 $h/notes; $b chmod 444 $h/locked; $b chmod 755 $h/tool; $b chmod 700 $h $h/secret; $b chmod 644 $h/plain
+$b chown -R 1000:1000 $h; echo config > /mnt/config; $b umount /mnt""")
+    tool("mount", image, "--at", top, "--no-browse")
+    home = f"{top}/home/ann"
+    for path in (home, f"{home}/notes", f"{home}/locked", f"{top}/config"):
+        assert os.access(path, os.R_OK | os.W_OK), f"no access to {path}"
+    with open(f"{home}/notes", "r+") as f:
+        assert f.read() == "private\n"
+        f.write("edited\n")
+    with open(f"{home}/locked", "a") as f:
+        f.write("edited\n")
+    for name in ("tool", "secret"):
+        assert run(f"{home}/{name}").stdout == f"{name}\n"
+    # As on Linux, a file runs only if it is marked as a program.
+    assert not os.access(f"{home}/plain", os.X_OK)
+    os.chmod(f"{home}/plain", 0o755)
+    assert run(f"{home}/plain").stdout == "plain\n"
+    with open(f"{home}/new", "w") as f:
+        f.write("new")
+    os.rename(f"{home}/secret", f"{home}/renamed")
+    os.remove(f"{home}/tool")
+    tool("unmount", image)
+    lay_out(work, [image], """$b mount /dev/vda /mnt; h=/mnt/home/ann
+for n in . notes locked plain renamed; do [ $($b stat -c %u:%g $h/$n) = 1000:1000 ]; done
+[ $($b stat -c %a $h/notes) = 600 ]; [ "$($b tail -n 1 $h/notes)" = edited ]; [ ! -e $h/tool ]; $b umount /mnt""")
+    tool("check", image)
+
+
+def test_apps(work):
+    """Mac apps copied to the disk keep their signature and can be opened."""
+    contents = f"{work}/Hello.app/Contents"
+    os.makedirs(f"{contents}/MacOS")
+    with open(f"{contents}/Info.plist", "wb") as f:
+        plistlib.dump({"CFBundleExecutable": "Hello", "CFBundleIdentifier": "local.anymount.test",
+                       "CFBundlePackageType": "APPL", "LSUIElement": True}, f)
+    with open(f"{work}/hello.c", "w") as f:
+        f.write('#include <stdio.h>\nint main(int n, char **a) { FILE *f = fopen("%s/proof", "w"); fputs(a[0], f); }\n' % work)
+    run("cc", "-o", f"{contents}/MacOS/Hello", f"{work}/hello.c")
+    run("codesign", "-s", "-", f"{work}/Hello.app")
+    for name in ("ntfs", "ext4", "exfat"):
+        image, top = f"{work}/{os.path.basename(work)}-{name}.img", f"{work}/{name}"
+        tool("create", image, "--size", "200m", "--fs", name)
+        tool("mount", image, "--at", top, "--no-browse")
+        run("ditto", f"{work}/Hello.app", f"{top}/Hello.app")
+        run("codesign", "--verify", "--deep", "--strict", f"{top}/Hello.app")
+        run("open", "-g", "-n", "-W", f"{top}/Hello.app")
+        with open(f"{work}/proof") as f:
+            assert f.read() == f"{top}/Hello.app/Contents/MacOS/Hello"
+        os.remove(f"{work}/proof")
+        tool("unmount", image)
+
+
+def test_windows_files(work):
+    """Files marked read-only in Windows can be edited after unlocking them."""
+    image, top = image_in(work), f"{work}/mnt"
+    tool("create", image, "--size", "200m", "--fs", "ntfs")
+    tool("mount", image, "--at", top, "--no-browse")
+    with open(f"{top}/setup.sh", "w") as f:
+        f.write("#!/bin/sh\necho installed\n")
+    os.chmod(f"{top}/setup.sh", 0o444)
+    tool("unmount", image)
+    tool("mount", image, "--at", top, "--no-browse")
+    assert os.stat(f"{top}/setup.sh").st_mode & 0o222 == 0, "the read-only mark was lost"
+    os.chmod(f"{top}/setup.sh", 0o755)
+    with open(f"{top}/setup.sh", "a") as f:
+        f.write("echo edited\n")
+    assert run(f"{top}/setup.sh").stdout == "installed\nedited\n"
+    tool("unmount", image)
+    tool("check", image)
 
 
 TESTS = {name: filesystem_test(name) for name in FORMATS}

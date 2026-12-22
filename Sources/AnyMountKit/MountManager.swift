@@ -209,8 +209,15 @@ public enum MountManager {
             // file is done with both, as when ejecting an image in Finder.
             let detaches = bsdName == nil
             for disk in native {
-                let result = try runCommand(
-                    "/usr/sbin/diskutil", ["unmount"] + (force ? ["force"] : []) + [disk.bsdName])
+                var result: CommandResult
+                var attempts = 0
+                repeat {
+                    // As in MountTable.unmount: macOS may still be looking at it.
+                    if attempts > 0 { usleep(500_000) }
+                    result = try runCommand(
+                        "/usr/sbin/diskutil", ["unmount"] + (force ? ["force"] : []) + [disk.bsdName])
+                    attempts += 1
+                } while result.status != 0 && !force && attempts < 6
                 guard result.status == 0 else { throw AnyMountError.message(result.explanation) }
                 disks.insert(disk.wholeDiskName)
                 if detaches, disk.isImage { try detachImage(disk.wholeDiskName) }

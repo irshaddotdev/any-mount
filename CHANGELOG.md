@@ -1,5 +1,18 @@
 # Changes
 
+## 0.1.3
+
+- Files on NTFS and Linux disks now look like your own on the Mac, as on other
+  external disks. Before, new ones seemed to belong to the system administrator,
+  and programs such as git refused to work with them.
+- Ejecting a FAT or exFAT disk no longer fails when macOS is still checking a
+  file on it for a moment.
+- Tested on every writable filesystem: reading, editing and saving files, and
+  running scripts, programs and apps from the disk.
+
+Real USB drives and BitLocker disks have still not been tested, so try it first
+with a disk you have a backup of.
+
 ## 0.1.2
 
 - AnyMount is now officially free to use, under the MIT License, and comes

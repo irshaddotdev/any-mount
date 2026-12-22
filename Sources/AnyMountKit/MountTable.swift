@@ -48,7 +48,7 @@ enum MountTable {
             "rsize=1048576", "wsize=1048576", "readahead=32",
             // Wait out a slow disk, but let go if the guest is really gone.
             "hard", "intr", "deadtimeout=60",
-            "nosuid", "nodev",
+            "nosuid", "nodev", "noowners",
         ]
         if readOnly { options.append("rdonly") }
         if !browse { options.append("nobrowse") }
