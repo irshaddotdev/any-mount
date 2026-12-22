@@ -13,7 +13,7 @@ public enum ImageCreator {
         guard formats.contains(format) else {
             throw AnyMountError.message("Unknown format \(format). Choose one of: \(formats.joined(separator: ", ")).")
         }
-        let guest = try GuestImage.locate()
+        _ = try GuestImage.locate()  // fail before creating anything
         let descriptor = open(path, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0o644)
         guard descriptor >= 0 else { throw systemError("Could not create \(path)") }
         // Sparse: it takes up room only as it fills.
@@ -21,29 +21,13 @@ public enum ImageCreator {
         close(descriptor)
         do {
             guard sized == 0 else { throw systemError("Could not size \(path)") }
-            try await run(guest, path: path, request: GuestRequest(
-                op: "format", fsType: format, passphrase: passphrase, label: label))
+            _ = try await GuestTask.run(
+                GuestRequest(op: "format", fsType: format, passphrase: passphrase, label: label),
+                disks: [.image(URL(fileURLWithPath: path), readOnly: false)],
+                memoryMiB: passphrase == nil ? GuestVM.memoryMiB : GuestVM.encryptedMemoryMiB)
         } catch {
             unlink(path)
             throw error
         }
-    }
-
-    private static func run(_ guest: GuestImage, path: String, request: GuestRequest) async throws {
-        let console = FileHandle(forWritingAtPath: "/dev/null")!
-        let vm = try GuestVM(
-            image: guest, disks: [.image(URL(fileURLWithPath: path), readOnly: false)],
-            memoryMiB: request.passphrase == nil ? 1024 : 3072, console: console)
-        let stopped = AsyncStream<Void> { continuation in vm.onStop = { _ in continuation.finish() } }
-        try await vm.start()
-        do {
-            let client = try await GuestClient.connect(to: vm)
-            try client.send(request)
-            try client.send(GuestRequest(op: "poweroff"))
-        } catch {
-            await vm.stop()
-            throw error
-        }
-        for await _ in stopped {}
     }
 }

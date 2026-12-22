@@ -45,6 +45,15 @@ func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
 			return nil, err
 		}
 	}
+	// The kernel waits a full second for this NFSv4 helper when it is missing,
+	// even though only NFSv3 is served.
+	const pipes = "/var/lib/nfs/rpc_pipefs"
+	if err := unix.Mount("rpc_pipefs", pipes, "rpc_pipefs", 0, ""); err != nil && err != unix.EBUSY {
+		return nil, fmt.Errorf("mounting %s: %w", pipes, err)
+	}
+	if err := s.daemon("nfsdcld", "-F"); err != nil {
+		return nil, err
+	}
 	if err := s.daemon("rpcbind", "-f", "-w", "-h", "127.0.0.1"); err != nil {
 		return nil, err
 	}
@@ -53,6 +62,9 @@ func startNFS(readOnly bool, uid, gid int) (_ *nfsServer, err error) {
 	}
 	if err := command("exportfs", "-ra"); err != nil {
 		return nil, err
+	}
+	if err := os.WriteFile("/proc/fs/nfsd/max_block_size", []byte("1048576\n"), 0); err != nil {
+		return nil, fmt.Errorf("setting the NFS block size: %w", err)
 	}
 	if err := command("rpc.nfsd", "-V", "3", "-N", "4", "-H", "127.0.0.1", "8"); err != nil {
 		return nil, err

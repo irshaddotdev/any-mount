@@ -34,11 +34,11 @@ type activeMount struct {
 }
 
 func mountVolume(req *request) (_ *activeMount, _ []*volume, err error) {
-	volumes, err := scan()
+	target, crypt, volumes, err := open(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, volumes, err
 	}
-	m := &activeMount{}
+	m := &activeMount{crypt: crypt}
 	defer func() {
 		if err != nil {
 			if closeErr := m.close(); closeErr != nil {
@@ -46,35 +46,6 @@ func mountVolume(req *request) (_ *activeMount, _ []*volume, err error) {
 			}
 		}
 	}()
-
-	target, err := choose(volumes, req.Volume)
-	if err != nil {
-		return nil, volumes, err
-	}
-	if target.Encrypted {
-		if err := unlock(target, req); err != nil {
-			return nil, nil, err
-		}
-		m.crypt = true
-		// The container may hold a filesystem directly or an LVM group.
-		if volumes, err = scan(); err != nil {
-			return nil, nil, err
-		}
-		inner := volumes[:0]
-		for _, v := range volumes {
-			if !v.Encrypted {
-				inner = append(inner, v)
-			}
-		}
-		selector := req.Volume
-		if selector == target.Name {
-			selector = ""
-		}
-		if target, err = choose(inner, selector); err != nil {
-			return nil, inner, err
-		}
-	}
-
 	m.info = mounted{Volume: target.Name, FSType: target.FSType, Label: target.Label, ReadOnly: req.ReadOnly}
 	if err := m.mountFilesystem(target, req); err != nil {
 		return nil, nil, err
@@ -83,6 +54,59 @@ func mountVolume(req *request) (_ *activeMount, _ []*volume, err error) {
 		return nil, nil, err
 	}
 	return m, nil, nil
+}
+
+// open finds the requested filesystem, unlocking it first if need be. When the
+// choice is unclear it returns the candidates with the error.
+func open(req *request) (target *volume, crypt bool, volumes []*volume, err error) {
+	if volumes, err = scan(); err != nil {
+		return nil, false, nil, err
+	}
+	if target, err = choose(volumes, req.Volume); err != nil {
+		return nil, false, volumes, err
+	}
+	if !target.Encrypted {
+		return target, false, nil, nil
+	}
+	if err := unlock(target, req); err != nil {
+		return nil, false, nil, err
+	}
+	defer func() {
+		if err != nil {
+			closeStack(true)
+		}
+	}()
+	// The container may hold a filesystem directly or an LVM group.
+	all, err := scan()
+	if err != nil {
+		return nil, false, nil, err
+	}
+	var inner []*volume
+	for _, v := range all {
+		if !v.Encrypted {
+			inner = append(inner, v)
+		}
+	}
+	selector := req.Volume
+	if selector == target.Name || selector == target.UUID || selector == target.Label {
+		selector = ""
+	}
+	if target, err = choose(inner, selector); err != nil {
+		return nil, false, inner, err
+	}
+	return target, true, nil, nil
+}
+
+// closeStack takes down what open put between the disk and the filesystem.
+func closeStack(crypt bool) error {
+	if _, err := os.Stat("/dev/mapper/control"); err == nil {
+		// Best effort: with the filesystem gone, the data is already on disk.
+		lvm("vgchange", "-an")
+	}
+	if crypt {
+		return command("cryptsetup", "close", cryptName)
+	}
+	return nil
 }
 
 func choose(volumes []*volume, selector string) (*volume, error) {
@@ -276,16 +300,10 @@ func (m *activeMount) close() error {
 		}
 		m.mounted = false
 	}
-	if _, err := os.Stat("/dev/mapper/control"); err == nil {
-		// Best effort: the data is already on disk once the filesystem is gone.
-		lvm("vgchange", "-an")
+	if err := closeStack(m.crypt); err != nil {
+		return err
 	}
-	if m.crypt {
-		if err := command("cryptsetup", "close", cryptName); err != nil {
-			return err
-		}
-		m.crypt = false
-	}
+	m.crypt = false
 	unix.Sync()
 	return nil
 }

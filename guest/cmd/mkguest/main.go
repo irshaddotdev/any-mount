@@ -46,11 +46,11 @@ var skipPackages = map[string]bool{
 // Programs copied into the image; the shared libraries they need follow.
 var programs = []string{
 	"modprobe", "blkid",
-	"rpcbind", "rpc.mountd", "rpc.nfsd", "exportfs",
-	"ntfs-3g", "ntfs-3g.probe", "mkntfs",
+	"rpcbind", "rpc.mountd", "rpc.nfsd", "exportfs", "nfsdcld",
+	"ntfs-3g.probe", "ntfsfix", "mkntfs",
 	"mke2fs", "e2fsck", "mkfs.btrfs", "btrfs", "mkfs.xfs", "xfs_repair",
 	"mkfs.f2fs", "fsck.f2fs", "jfs_mkfs", "jfs_fsck", "mkfs.nilfs2",
-	"mkfs.fat", "mkfs.exfat",
+	"mkfs.fat", "fsck.fat", "mkfs.exfat", "fsck.exfat",
 	"cryptsetup", "lvm", "mdadm",
 }
 
@@ -110,8 +110,7 @@ func build(out, cache, keyDir, agentPath, mirror, branch string) error {
 	}
 	tree := newTree()
 	versions := map[string]string{}
-	for i, p := range resolved {
-		log.Printf("[%d/%d] %s %s", i+1, len(resolved), p.name, p.version)
+	for _, p := range resolved {
 		data, err := repo.fetch(p)
 		if err != nil {
 			return err
@@ -270,7 +269,7 @@ func (t *tree) initramfs(agent []byte) ([]byte, error) {
 	w := &cpioWriter{w: zw}
 	for _, dir := range []string{
 		"dev", "etc", "mnt", "proc", "run", "sys", "tmp", "root", "usr", "usr/bin", "usr/lib",
-		"var", "var/lib", "var/lib/nfs", "var/lib/nfs/v4recovery",
+		"var", "var/lib", "var/lib/nfs", "var/lib/nfs/rpc_pipefs", "var/lib/nfs/nfsdcld", "var/lib/nfs/v4recovery",
 	} {
 		w.dir(dir)
 	}

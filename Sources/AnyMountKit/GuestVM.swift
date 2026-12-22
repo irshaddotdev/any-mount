@@ -54,9 +54,14 @@ final class GuestVM: NSObject, VZVirtualMachineDelegate, @unchecked Sendable {
     /// Called once, on an arbitrary queue, when the guest is gone.
     var onStop: ((Error?) -> Void)?
 
-    static var isSupported: Bool { VZVirtualMachine.isSupported }
+    static let memoryMiB: UInt64 = 1024
+    /// Opening a LUKS2 volume takes up to 1 GiB by design.
+    static let encryptedMemoryMiB: UInt64 = 3072
 
     init(image: GuestImage, disks: [GuestDisk], memoryMiB: UInt64, console: FileHandle) throws {
+        guard VZVirtualMachine.isSupported else {
+            throw AnyMountError.message("This Mac cannot run virtual machines, which AnyMount needs for this filesystem.")
+        }
         let configuration = VZVirtualMachineConfiguration()
         let bootLoader = VZLinuxBootLoader(kernelURL: image.kernel)
         bootLoader.initialRamdiskURL = image.initrd

@@ -135,7 +135,7 @@ public final class MountServer: @unchecked Sendable {
     }
 
     static func log(_ message: String) {
-        FileHandle.standardError.write(Data("\(Date().formatted(.iso8601)) \(message)\n".utf8))
+        FileHandle.standardError.write(Data("\(Date().formatted(.iso8601.time(includingFractionalSeconds: true))) \(message)\n".utf8))
     }
 
     private func start() async throws -> ActiveMount {
@@ -166,15 +166,18 @@ public final class MountServer: @unchecked Sendable {
             if let error { Self.log("guest stopped: \(error.localizedDescription)") }
             guestStopped.signal()
         }
+        Self.log("starting the guest")
         try await vm.start()
         client = try await GuestClient.connect(to: vm)
+        Self.log("guest is ready")
 
         guard let result = try client.send(GuestRequest(
             op: "mount", volume: configuration.volume, readOnly: configuration.readOnly,
             passphrase: configuration.passphrase, uid: configuration.uid, gid: configuration.gid,
-            ownerUID: configuration.ownerUID, ownerGID: configuration.ownerGID))
+            ownerUID: configuration.ownerUID, ownerGID: configuration.ownerGID)).mount
         else { throw AnyMountError.message("The guest did not describe the volume it mounted.") }
 
+        Self.log("guest mounted \(result.volume) (\(result.fsType))")
         relays = [
             try SocketRelay(path: session.nfsSocket, vm: vm, port: 2049),
             try SocketRelay(path: session.mountSocket, vm: vm, port: 20048),
@@ -222,11 +225,12 @@ public final class MountServer: @unchecked Sendable {
             }
             finishInBackground(reason: "the volume was ejected", mountIsGone: true, force: false)
         }
-        // Notice a guest that hung or crashed.
+        // Notice a guest that crashed, and keep its clock right.
         Thread {
             while true {
                 sleep(10)
-                do { try self.client.send(GuestRequest(op: "ping")) } catch {
+                let now = Int64(Date().timeIntervalSince1970)
+                do { try self.client.send(GuestRequest(op: "ping", time: now)) } catch {
                     self.finishInBackground(reason: "the guest stopped", mountIsGone: false, force: true)
                     return
                 }

@@ -7,6 +7,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // The control protocol is one JSON object per line in each direction. Requests
@@ -25,14 +28,17 @@ type request struct {
 	// that store Unix owners. Zero means root.
 	OwnerUID int `json:"ownerUID,omitempty"`
 	OwnerGID int `json:"ownerGID,omitempty"`
+	// Time is the Mac's clock in seconds, sent with every ping.
+	Time int64 `json:"time,omitempty"`
 }
 
 type response struct {
-	OK      bool      `json:"ok"`
-	Code    string    `json:"code,omitempty"`
-	Error   string    `json:"error,omitempty"`
-	Volumes []*volume `json:"volumes,omitempty"`
-	Mount   *mounted  `json:"mount,omitempty"`
+	OK      bool         `json:"ok"`
+	Code    string       `json:"code,omitempty"`
+	Error   string       `json:"error,omitempty"`
+	Volumes []*volume    `json:"volumes,omitempty"`
+	Mount   *mounted     `json:"mount,omitempty"`
+	Check   *checkResult `json:"check,omitempty"`
 }
 
 // codedError carries a stable code the host acts on.
@@ -102,8 +108,7 @@ func (s *server) handle(req *request) response {
 	var err error
 	switch req.Op {
 	case "ping":
-	case "scan":
-		resp.Volumes, err = scan()
+		syncClock(req.Time)
 	case "mount":
 		if s.current != nil {
 			err = errors.New("a volume is already mounted")
@@ -113,6 +118,12 @@ func (s *server) handle(req *request) response {
 		if err == nil {
 			resp.Mount = &s.current.info
 		}
+	case "check":
+		if s.current != nil {
+			err = errors.New("a volume is mounted")
+			break
+		}
+		resp.Check, resp.Volumes, err = check(req)
 	case "format":
 		if s.current != nil {
 			err = errors.New("a volume is mounted")
@@ -138,4 +149,18 @@ func (s *server) handle(req *request) response {
 	}
 	resp.OK = true
 	return resp
+}
+
+// syncClock follows the Mac's clock, because the guest's stands still while the
+// Mac sleeps and file dates would fall behind.
+func syncClock(seconds int64) {
+	if seconds == 0 {
+		return
+	}
+	if drift := time.Since(time.Unix(seconds, 0)); drift.Abs() < 2*time.Second {
+		return
+	}
+	if err := unix.Settimeofday(&unix.Timeval{Sec: seconds}); err != nil {
+		log.Printf("setting the clock: %v", err)
+	}
 }

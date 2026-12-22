@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -249,6 +250,7 @@ func (r *repository) fetch(p *pkg) ([]byte, error) {
 			return data, nil
 		}
 	}
+	log.Printf("downloading %s", p.filename())
 	raw, err = httpGet(r.url(p.repo, p.filename()))
 	if err != nil {
 		return nil, err

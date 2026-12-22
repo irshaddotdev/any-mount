@@ -12,7 +12,7 @@ struct AnyMount: AsyncParsableCommand {
             FAT32 and exFAT use macOS's own drivers.
             """,
         version: "0.1.0",
-        subcommands: [List.self, Mount.self, Unmount.self, Create.self],
+        subcommands: [List.self, Mount.self, Unmount.self, Check.self, Create.self],
         defaultSubcommand: List.self
     )
 }
@@ -159,6 +159,32 @@ struct Unmount: ParsableCommand {
             try MountManager.unmount(target, force: force, eject: eject)
             print("Unmounted \(target)")
         }
+    }
+}
+
+struct Check: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Look for damage on an unmounted volume, without changing it.")
+
+    @Argument(help: "A disk identifier or image file.")
+    var target: [String]
+
+    @Option(help: "Which volume to check if the disk holds several.")
+    var volume: String?
+
+    @Flag(help: "Read the passphrase of an encrypted volume from standard input.")
+    var passphraseStdin = false
+
+    func run() async throws {
+        let result = try await MountManager.check(target, volume: volume) {
+            passphraseStdin ? readLine(strippingNewline: true) : try askForPassphrase("Passphrase: ")
+        }
+        print(result.report)
+        guard result.clean else {
+            printError("\nThe checker reported problems.")
+            throw ExitCode(2)
+        }
+        print("\nNo problems found.")
     }
 }
 

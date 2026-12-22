@@ -2,7 +2,8 @@ import Foundation
 
 /// Starts the background process that serves a mount.
 enum ServerProcess {
-    /// Inherited devices are placed from here up in the new process.
+    /// Inherited devices are placed from here up in the new process, each at
+    /// its position in the list. A negative descriptor holds a place only.
     static let firstDescriptor: Int32 = 10
 
     static func start(_ configuration: ServerConfiguration, descriptors: [Int32]) async throws -> ActiveMount {
@@ -32,11 +33,13 @@ enum ServerProcess {
         posix_spawn_file_actions_adddup2(&actions, log, STDERR_FILENO)
         // Move devices clear of the target range first, so no copy overwrites
         // one that is still to be placed.
-        let parked = descriptors.map { fcntl($0, F_DUPFD_CLOEXEC, firstDescriptor + Int32(descriptors.count)) }
+        var parked: [Int32] = []
         defer { parked.forEach { close($0) } }
-        for (index, descriptor) in parked.enumerated() {
-            guard descriptor >= 0 else { throw systemError("Could not pass on the disk") }
-            posix_spawn_file_actions_adddup2(&actions, descriptor, firstDescriptor + Int32(index))
+        for (index, descriptor) in descriptors.enumerated() where descriptor >= 0 {
+            let copy = fcntl(descriptor, F_DUPFD_CLOEXEC, firstDescriptor + Int32(descriptors.count))
+            guard copy >= 0 else { throw systemError("Could not pass on the disk") }
+            parked.append(copy)
+            posix_spawn_file_actions_adddup2(&actions, copy, firstDescriptor + Int32(index))
         }
         posix_spawn_file_actions_addchdir_np(&actions, "/")
 

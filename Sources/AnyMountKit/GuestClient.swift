@@ -12,6 +12,7 @@ struct GuestRequest: Codable {
     var gid: UInt32?
     var ownerUID: UInt32?
     var ownerGID: UInt32?
+    var time: Int64?
 }
 
 struct GuestMount: Codable {
@@ -22,12 +23,20 @@ struct GuestMount: Codable {
     var warnings: [String]?
 }
 
-private struct GuestResponse: Codable {
+/// What a filesystem's own checker found.
+public struct CheckResult: Codable, Sendable {
+    public var fsType: String
+    public var clean: Bool
+    public var report: String
+}
+
+struct GuestResponse: Codable {
     var ok: Bool
     var code: String?
     var error: String?
     var volumes: [GuestVolume]?
     var mount: GuestMount?
+    var check: CheckResult?
 }
 
 /// Speaks the agent's control protocol: one JSON object per line each way.
@@ -57,14 +66,14 @@ final class GuestClient: @unchecked Sendable {
     /// damaged volume can take minutes, so there is no short timeout; if the
     /// guest dies the read ends.
     @discardableResult
-    func send(_ request: GuestRequest) throws -> GuestMount? {
+    func send(_ request: GuestRequest) throws -> GuestResponse {
         lock.lock()
         defer { lock.unlock() }
         var line = try JSONEncoder().encode(request)
         line.append(0x0A)
         try writeAll(connection.fileDescriptor, line)
         let response = try JSONDecoder().decode(GuestResponse.self, from: readLine())
-        if response.ok { return response.mount }
+        if response.ok { return response }
         switch response.code {
         case "passphrase-required": throw AnyMountError.passphraseRequired
         case "passphrase-wrong": throw AnyMountError.passphraseWrong

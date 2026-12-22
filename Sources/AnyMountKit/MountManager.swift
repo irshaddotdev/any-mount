@@ -35,6 +35,25 @@ public enum MountManager {
             case .image(let path): URL(fileURLWithPath: path).lastPathComponent
             }
         }
+
+        /// How a mount records it.
+        var source: String {
+            switch self {
+            case .disk(let disk): disk.bsdName
+            case .image(let path): path
+            }
+        }
+    }
+
+    /// Targets ready to hand to a guest.
+    private struct OpenedTargets {
+        var sources: [ServerConfiguration.DiskSource] = []
+        /// One per source; -1 for images, which the guest process opens by path.
+        var descriptors: [Int32] = []
+        var readOnly: Bool
+        var filesystem: Filesystem?
+
+        func close() { for descriptor in descriptors where descriptor >= 0 { Darwin.close(descriptor) } }
     }
 
     public static func activeMounts() -> [ActiveMount] { Session.live().map(\.mount) }
@@ -70,26 +89,9 @@ public enum MountManager {
             }
         }
 
-        var descriptors: [Int32] = []
-        defer { descriptors.forEach { close($0) } }
-        var sources: [ServerConfiguration.DiskSource] = []
-        var readOnly = options.readOnly
-        var detected: Filesystem?
-        for target in targets {
-            let descriptor: Int32
-            switch target {
-            case .disk(let disk):
-                if !disk.isWritable { readOnly = true }
-                descriptor = try DeviceAccess.open(disk.rawDevicePath, readOnly: readOnly)
-                sources.append(.device(bsdName: disk.bsdName, descriptor: ServerProcess.firstDescriptor + Int32(descriptors.count)))
-                descriptors.append(descriptor)
-                detected = detected ?? Filesystem.detect(fileDescriptor: descriptor)
-            case .image(let path):
-                if access(path, W_OK) != 0 { readOnly = true }
-                sources.append(.image(path: path))
-                detected = detected ?? Filesystem.detect(path: path)
-            }
-        }
+        let opened = try open(targets, readOnly: options.readOnly)
+        defer { opened.close() }
+        let detected = opened.filesystem
         if let detected, detected.engine == .unsupported {
             throw AnyMountError.message("\(targets[0].description) is \(detected.displayName), which AnyMount cannot mount.")
         }
@@ -99,19 +101,20 @@ public enum MountManager {
             if let outcome = try mountNatively(.disk(disk), options) { return outcome }
         }
 
-        let id: String
-        switch targets[0] {
-        case .disk(let disk): id = disk.bsdName
-        case .image(let path): id = Session.identifier(forImage: path)
-        }
-        if let existing = activeMounts().first(where: { $0.id == id }) {
+        let id =
+            switch targets[0] {
+            case .disk(let disk): disk.bsdName
+            case .image(let path): Session.identifier(forImage: path)
+            }
+        if let existing = activeMounts().first(where: { mount in
+            targets.contains { mount.sources.contains($0.source) }
+        }) {
             throw AnyMountError.message("\(targets[0].description) is already mounted at \(existing.mountPoint).")
         }
         var configuration = ServerConfiguration(
-            id: id, disks: sources, guest: try GuestImage.locate(),
-            // Opening a LUKS2 volume can by design take 1 GiB of memory.
-            memoryMiB: detected?.isEncrypted == true ? 3072 : 1024,
-            readOnly: readOnly, browse: options.browse,
+            id: id, disks: opened.sources, guest: try GuestImage.locate(),
+            memoryMiB: detected?.isEncrypted == true ? GuestVM.encryptedMemoryMiB : GuestVM.memoryMiB,
+            readOnly: opened.readOnly, browse: options.browse,
             mountPoint: options.mountPoint, volume: options.volume,
             uid: realUser.uid, gid: realUser.gid, ownerUID: options.owner.uid, ownerGID: options.owner.gid)
 
@@ -122,12 +125,12 @@ public enum MountManager {
         }
         while true {
             do {
-                let mount = try await ServerProcess.start(configuration, descriptors: descriptors)
+                let mount = try await ServerProcess.start(configuration, descriptors: opened.descriptors)
                 return MountOutcome(
                     mountPoint: mount.mountPoint, typeDescription: mount.typeDescription,
                     readOnly: mount.readOnly, warnings: mount.warnings)
             } catch AnyMountError.passphraseRequired where configuration.passphrase == nil {
-                configuration.memoryMiB = 3072
+                configuration.memoryMiB = GuestVM.encryptedMemoryMiB
             } catch AnyMountError.passphraseWrong {
                 isRetry = true
             }
@@ -136,6 +139,42 @@ public enum MountManager {
             }
             configuration.passphrase = answer
         }
+    }
+
+    /// Runs a filesystem's own checker without changing anything.
+    public static func check(
+        _ identifiers: [String], volume: String? = nil, passphrase: () async throws -> String?
+    ) async throws -> CheckResult {
+        let targets = try identifiers.map(resolve)
+        guard let first = targets.first else { throw AnyMountError.message("Name a disk or image to check.") }
+        for target in targets {
+            if let mount = activeMounts().first(where: { $0.sources.contains(target.source) }) {
+                throw AnyMountError.message("\(target.description) is mounted at \(mount.mountPoint). Unmount it first.")
+            }
+            // macOS only ever reads NTFS, so its own mount does not get in the way.
+            if case .disk(let disk) = target, let mountPoint = disk.mountPoint, disk.filesystem != .ntfs {
+                throw AnyMountError.message("\(disk.bsdName) is mounted at \(mountPoint). Unmount it first.")
+            }
+        }
+        let opened = try open(targets, readOnly: true)
+        defer { opened.close() }
+        if let kind = opened.filesystem, kind == .apfs || kind == .hfsplus || kind.engine == .unsupported {
+            throw AnyMountError.message("\(first.description) is \(kind.displayName), which AnyMount cannot check.")
+        }
+        var request = GuestRequest(op: "check", volume: volume, readOnly: true)
+        let encrypted = opened.filesystem?.isEncrypted == true
+        if encrypted { request.passphrase = try await passphrase() }
+        let disks: [GuestDisk] = zip(opened.sources, opened.sources.indices).map { source, index in
+            switch source {
+            case .device:
+                .device(FileHandle(fileDescriptor: opened.descriptors[index], closeOnDealloc: false), readOnly: true)
+            case .image(let path): .image(URL(fileURLWithPath: path), readOnly: true)
+            }
+        }
+        let response = try await GuestTask.run(
+            request, disks: disks, memoryMiB: encrypted ? GuestVM.encryptedMemoryMiB : GuestVM.memoryMiB)
+        guard let result = response.check else { throw AnyMountError.message("The guest returned no result.") }
+        return result
     }
 
     /// Unmounts by disk identifier, image path, mount point or volume name.
@@ -184,6 +223,32 @@ public enum MountManager {
     }
 
     // MARK: Helpers
+
+    private static func open(_ targets: [Target], readOnly: Bool) throws -> OpenedTargets {
+        var opened = OpenedTargets(readOnly: readOnly)
+        do {
+            for (index, target) in targets.enumerated() {
+                switch target {
+                case .disk(let disk):
+                    if !disk.isWritable { opened.readOnly = true }
+                    let descriptor = try DeviceAccess.open(disk.rawDevicePath, readOnly: opened.readOnly)
+                    opened.descriptors.append(descriptor)
+                    opened.sources.append(.device(
+                        bsdName: disk.bsdName, descriptor: ServerProcess.firstDescriptor + Int32(index)))
+                    opened.filesystem = opened.filesystem ?? Filesystem.detect(fileDescriptor: descriptor)
+                case .image(let path):
+                    if access(path, W_OK) != 0 { opened.readOnly = true }
+                    opened.descriptors.append(-1)
+                    opened.sources.append(.image(path: path))
+                    opened.filesystem = opened.filesystem ?? Filesystem.detect(path: path)
+                }
+            }
+        } catch {
+            opened.close()
+            throw error
+        }
+        return opened
+    }
 
     /// The person at the keyboard, also under sudo.
     private static var realUser: (uid: UInt32, gid: UInt32) {
