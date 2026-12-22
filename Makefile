@@ -7,9 +7,12 @@ APPS     ?= /Applications
 # "-" signs for this Mac only. Use a Developer ID to give the app to others.
 IDENTITY ?= -
 
+VERSION := $(shell sed -n 's/.* version: "\([0-9.]*\)".*/\1/p' Sources/anymount/AnyMount.swift)
+ZIP     := build/AnyMount-$(VERSION).zip
+
 GUEST_SOURCES := $(shell find guest -name '*.go' -o -name 'go.*' -o -name '*.pub')
 
-.PHONY: all app guest swift test test-unit test-integration install uninstall clean
+.PHONY: all app zip version release-notes guest swift test test-unit test-integration install uninstall clean
 
 all: app
 
@@ -24,6 +27,8 @@ app: guest swift
 	rm -rf $(APP)
 	mkdir -p $(CONTENTS)/MacOS $(CONTENTS)/Helpers $(CONTENTS)/Resources
 	cp Resources/Info.plist $(CONTENTS)/
+	plutil -insert CFBundleShortVersionString -string "$(VERSION)" $(CONTENTS)/Info.plist
+	plutil -insert CFBundleVersion -string "$(VERSION)" $(CONTENTS)/Info.plist
 	cp "$$(swift build -c release --show-bin-path)/AnyMountApp" $(CONTENTS)/MacOS/
 	cp "$$(swift build -c release --show-bin-path)/anymount" $(CONTENTS)/Helpers/
 	cp -R build/guest $(CONTENTS)/Resources/guest
@@ -31,6 +36,21 @@ app: guest swift
 		--entitlements Resources/anymount.entitlements $(CONTENTS)/Helpers/anymount
 	codesign --force --options runtime --sign "$(IDENTITY)" $(APP)
 	@echo "Built $(APP)"
+
+# The download for a release, with its checksum.
+zip: app
+	rm -f build/AnyMount-*.zip*
+	ditto -c -k --keepParent $(APP) $(ZIP)
+	cd build && shasum -a 256 $(notdir $(ZIP)) > $(notdir $(ZIP)).sha256
+
+version:
+	@echo $(VERSION)
+
+# This version's part of the change log, and how to install it.
+release-notes:
+	@notes=$$(awk '/^## / {on = ($$2 == "$(VERSION)"); next} on && (NF || started) {started = 1; print}' CHANGELOG.md); \
+	test -n "$$notes" || { echo "CHANGELOG.md says nothing about $(VERSION)." >&2; exit 1; }; \
+	echo "$$notes"; cat .github/install.md
 
 test: test-unit test-integration
 

@@ -1,0 +1,69 @@
+# Builds AnyMount and publishes it as a GitHub release.
+#
+# To release: set the version in Sources/anymount/AnyMount.swift, describe it in
+# CHANGELOG.md, commit, then push a matching tag: git tag v1.2.3 && git push origin v1.2.3
+#
+# Started by hand it only builds, and keeps the result with the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: guest/go.mod
+          cache-dependency-path: guest/go.sum
+
+      - name: Check the version and its release notes
+        run: |
+          version=$(make -s version)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but the code says $version."
+            exit 1
+          fi
+          make -s release-notes > "$RUNNER_TEMP/notes.md"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # The integration tests need virtual machines, which these runners cannot
+      # start. Run "make test-integration" on a Mac before tagging.
+      - run: make test-unit
+
+      - run: make zip
+
+      - name: Keep the build with this run
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AnyMount-${{ env.VERSION }}
+          path: build/AnyMount-*.zip*
+          retention-days: 7
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --title "AnyMount $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$GITHUB_REF_NAME" build/AnyMount-*.zip* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" build/AnyMount-*.zip* --verify-tag \
+              --title "AnyMount $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

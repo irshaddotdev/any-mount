@@ -11,7 +11,7 @@ struct AnyMount: AsyncParsableCommand {
             Linux RAID, open through the real Linux drivers in a small, isolated virtual machine. FAT, \
             FAT32, exFAT, UDF and ISO images use macOS's own drivers.
             """,
-        version: "0.1.0",
+        version: "0.1.0",  // the only place to change it; see the Makefile
         subcommands: [List.self, Mount.self, Unmount.self, Check.self, Create.self],
         defaultSubcommand: List.self
     )

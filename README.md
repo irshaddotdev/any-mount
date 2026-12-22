@@ -30,6 +30,9 @@ Not supported: ZFS, ReFS, bcachefs, ReiserFS, and XFS in the old v4 format.
 
 ## Install
 
+Download the app from [Releases](https://github.com/irshadelevision/any-mount/releases)
+and follow the steps there, or build it yourself:
+
 ```sh
 make                 # builds build/AnyMount.app
 sudo make install    # copies it to /Applications and links /usr/local/bin/anymount
@@ -41,6 +44,10 @@ sudo make install    # copies it to /Applications and links /usr/local/bin/anymo
 The build is signed for your own Mac only. To give the app to other people, sign
 it with an Apple Developer ID (`make IDENTITY="Developer ID Application: …"`)
 and notarize it.
+
+To publish a release, set the version in `Sources/anymount/AnyMount.swift`,
+describe it in `CHANGELOG.md`, run `make test-integration`, commit, and push a
+matching tag such as `v0.2.0`. GitHub Actions builds and publishes it.
 
 ## Use
 

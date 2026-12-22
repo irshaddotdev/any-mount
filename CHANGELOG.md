@@ -1,0 +1,13 @@
+# Changes
+
+## 0.1.0
+
+First release, for Macs with Apple silicon and macOS 14 or later.
+
+- Read and write NTFS, FAT, exFAT, ext2/3/4, Btrfs, XFS, F2FS, JFS, NILFS2 and
+  UDF. Read ISO 9660, SquashFS and EROFS.
+- Open LUKS and BitLocker encryption, LVM and Linux RAID.
+- A menu-bar app, and the `anymount` command.
+
+Tested with disk images. Real USB drives and BitLocker disks have not been tested
+yet, so try it first with a disk you have a backup of.
