@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.2.0
 
 - Read and write ZFS, including pools that span several disks and encrypted
   datasets. `anymount create` can make one.
@@ -12,6 +12,10 @@
 - ReFS, Reiser4, cramfs, Amiga disks and other formats that cannot be opened are
   now named instead of called unknown.
 - Unmounting right after mounting no longer hangs in rare cases.
+
+The new formats were tested with disk images. Real USB drives and BitLocker disks
+have still not been tested, so try it first with a disk you have a backup of. Do
+not connect a GFS2 disk that a cluster is still using.
 
 ## 0.1.3
 
