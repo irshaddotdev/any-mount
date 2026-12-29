@@ -84,7 +84,7 @@ public enum MountManager {
             return outcome
         }
         for case .disk(let disk) in targets {
-            if let type = disk.partitionType, type.hasPrefix("Apple_") {
+            if let type = disk.partitionType, type.hasPrefix("Apple_"), type != "Apple_HFS" {
                 throw AnyMountError.message("\(disk.bsdName) belongs to macOS (\(type)).")
             }
             if disk.mountPoint != nil {
@@ -400,7 +400,7 @@ public enum MountManager {
             throw error
         }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        try handle.write(contentsOf: JSONEncoder().encode(ControlRequest(force: force)))
+        try handle.write(contentsOf: JSONEncoder().encode(ControlRequest(force: force)) + [0x0A])
         shutdown(descriptor, SHUT_WR)
         let answer = handle.readDataToEndOfFile()
         guard let reply = try? JSONDecoder().decode(ControlReply.self, from: answer) else {

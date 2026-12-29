@@ -25,7 +25,10 @@ import (
 	"strings"
 )
 
-const kernelPackage = "linux-virt"
+const (
+	kernelPackage = "linux-virt"
+	zfsPackage    = "zfs-virt" // modules built for exactly that kernel
+)
 
 // Packages whose programs or modules end up in the image.
 var packages = []string{
@@ -34,7 +37,8 @@ var packages = []string{
 	"ntfs-3g", "ntfs-3g-progs",
 	"e2fsprogs", "btrfs-progs", "xfsprogs", "f2fs-tools",
 	"jfsutils", "nilfs-utils", "dosfstools", "exfatprogs",
-	"cryptsetup", "lvm2", "mdadm",
+	"cryptsetup", "lvm2", "device-mapper", "mdadm",
+	zfsPackage, "zfs", "bcachefs-tools", "grub-mount",
 }
 
 // Dependencies that are only needed by scripts we do not ship.
@@ -51,7 +55,8 @@ var programs = []string{
 	"mke2fs", "e2fsck", "mkfs.btrfs", "btrfs", "mkfs.xfs", "xfs_repair",
 	"mkfs.f2fs", "fsck.f2fs", "jfs_mkfs", "jfs_fsck", "mkfs.nilfs2",
 	"mkfs.fat", "fsck.fat", "mkfs.exfat", "fsck.exfat",
-	"cryptsetup", "lvm", "mdadm",
+	"cryptsetup", "lvm", "dmsetup", "mdadm",
+	"zpool", "zfs", "zdb", "bcachefs", "grub-mount",
 }
 
 // Kernel modules to include. An entry ending in "/" takes the whole directory;
@@ -62,7 +67,7 @@ var modules = []string{
 	"kernel/fs/fuse/fuse.ko", "kernel/fs/isofs/", "kernel/fs/jfs/",
 	"kernel/fs/nfsd/", "kernel/fs/nilfs2/", "kernel/fs/nls/",
 	"kernel/fs/ntfs/", "kernel/fs/ntfs3/", "kernel/fs/squashfs/",
-	"kernel/fs/udf/", "kernel/fs/xfs/",
+	"kernel/fs/udf/", "kernel/fs/xfs/", "kernel/fs/gfs2/", "kernel/fs/ocfs2/",
 	"kernel/arch/arm64/crypto/", "kernel/crypto/", "kernel/lib/crypto/",
 	"kernel/drivers/md/",
 	"kernel/drivers/block/virtio_blk.ko", "kernel/drivers/block/loop.ko",
@@ -336,6 +341,9 @@ func (t *tree) initramfs(agent []byte) ([]byte, error) {
 	w.symlink("usr/bin/sh", "busybox")
 
 	if err := t.addModules(w); err != nil {
+		return nil, err
+	}
+	if err := t.addZFS(w); err != nil {
 		return nil, err
 	}
 	if err := w.close(); err != nil {

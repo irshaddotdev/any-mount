@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased
+
+- Read and write ZFS, including pools that span several disks and encrypted
+  datasets. `anymount create` can make one.
+- Read bcachefs. Writing is off, because its driver outside the Linux kernel
+  brought back old contents of edited files in testing.
+- Read and write GFS2 and OCFS2, which clusters of servers use.
+- Read old formats: ReiserFS, UFS (BSD), Minix, HFS (Mac OS Standard), BFS
+  (BeOS and Haiku) and romfs.
+- ReFS, Reiser4, cramfs, Amiga disks and other formats that cannot be opened are
+  now named instead of called unknown.
+- Unmounting right after mounting no longer hangs in rare cases.
+
 ## 0.1.3
 
 - Files on NTFS and Linux disks now look like your own on the Mac, as on other

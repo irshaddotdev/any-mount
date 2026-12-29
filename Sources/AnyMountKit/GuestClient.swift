@@ -50,6 +50,9 @@ final class GuestClient: @unchecked Sendable {
     /// because giving up on a healthy one interrupts work on the volume.
     static let patience = 120
 
+    /// The same once its disk is gone. ZFS would wait for the disk to come back.
+    static let patienceWithoutDisk = 5
+
     private init(connection: VZVirtioSocketConnection) { self.connection = connection }
 
     /// Waits for the agent to come up.
@@ -93,8 +96,8 @@ final class GuestClient: @unchecked Sendable {
 
     /// Has the guest unmount and switch off. It waits for this side to hang up,
     /// so the answer always arrives.
-    func powerOff() throws {
-        try send(GuestRequest(op: "poweroff"), timeout: GuestClient.patience)
+    func powerOff(timeout seconds: Int = GuestClient.patience) throws {
+        try send(GuestRequest(op: "poweroff"), timeout: seconds)
         connection.close()
     }
 

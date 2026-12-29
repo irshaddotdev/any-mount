@@ -158,16 +158,23 @@ private struct ChoiceView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("“\(name)” holds several volumes").font(.headline)
-            ForEach(choice.volumes, id: \.name) { volume in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(volume.name).lineLimit(1).truncationMode(.middle)
-                        Text(volume.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            // A ZFS pool can have dozens.
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(choice.volumes, id: \.name) { volume in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(volume.name).lineLimit(1).truncationMode(.middle)
+                                Text(volume.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Mount") { model.mount(volume, of: choice) }
+                        }
                     }
-                    Spacer()
-                    Button("Mount") { model.mount(volume, of: choice) }
                 }
             }
+            .frame(maxHeight: 320)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("Cancel") { model.volumeChoice = nil }.keyboardShortcut(.cancelAction)

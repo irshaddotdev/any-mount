@@ -26,6 +26,9 @@ type nfsOptions struct {
 	// disk flush per file, which makes copying many files over 20 times slower.
 	sync     bool
 	uid, gid int
+	// single handles one request at a time. With FUSE, several reads of one file
+	// at once make the kernel's server put the Mac off, again and again.
+	single bool
 }
 
 func startNFS(options nfsOptions) (_ *nfsServer, err error) {
@@ -83,7 +86,11 @@ func startNFS(options nfsOptions) (_ *nfsServer, err error) {
 	if err := os.WriteFile("/proc/fs/nfsd/max_block_size", []byte("1048576\n"), 0); err != nil {
 		return nil, fmt.Errorf("setting the NFS block size: %w", err)
 	}
-	if err := command("rpc.nfsd", "-V", "3", "-N", "4", "-H", "127.0.0.1", "8"); err != nil {
+	threads := "8"
+	if options.single {
+		threads = "1"
+	}
+	if err := command("rpc.nfsd", "-V", "3", "-N", "4", "-H", "127.0.0.1", threads); err != nil {
 		return nil, err
 	}
 	if err := s.daemon("rpc.mountd", "-F", "-V", "3", "-N", "4", "-p", strconv.Itoa(mountPort)); err != nil {

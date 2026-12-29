@@ -14,6 +14,10 @@ Free to use, with no warranty: see [License and disclaimer](#license-and-disclai
 | ext2, ext3, ext4 | yes | yes | Linux |
 | Btrfs, including multi-disk | yes | yes | Linux |
 | XFS, F2FS, JFS, NILFS2 | yes | yes | Linux |
+| ZFS, including multi-disk and encrypted | yes | yes | OpenZFS |
+| bcachefs, including multi-disk | yes | no | bcachefs-tools |
+| GFS2, OCFS2 (not while in use by a cluster) | yes | yes | Linux |
+| ReiserFS, UFS, Minix, HFS, BeOS/Haiku BFS, romfs | yes | no | GRUB |
 | SquashFS, EROFS | yes | no, by design of the format | Linux |
 | UDF | yes | yes | macOS, or Linux read-only |
 | ISO 9660 | yes | no, by design of the format | macOS, or Linux |
@@ -23,7 +27,8 @@ These layers are opened on the way: LUKS and BitLocker encryption (it asks for
 the passphrase), LVM, and Linux software RAID. BitLocker has not been tested yet
 with a real disk.
 
-Not supported: ZFS, ReFS, bcachefs, ReiserFS, and XFS in the old v4 format.
+Not supported: ReFS, Reiser4, cramfs, Amiga disks, UFS from Sparc and PowerPC
+computers, encrypted bcachefs, and XFS in the old v4 format (before about 2015).
 
 ## Requirements
 
@@ -61,7 +66,7 @@ anymount                              # list disks
 anymount mount disk4s1                # mount on ~/Volumes/NAME
 anymount mount disk4s1 --read-only
 anymount mount linux.img --at ~/linux # raw disk images work too
-anymount mount disk4s1 disk5s1        # all members of a RAID array or Btrfs volume
+anymount mount disk4s1 disk5s1        # all members of an array or pool
 anymount unmount disk4s1 --eject      # always do this before unplugging
 anymount check disk4s1                # look for damage, changes nothing
 anymount create test.img --size 1g --fs ext4
@@ -99,6 +104,18 @@ too, say who should own them: `--owner 1000` is the first user on most systems.
 unmount the first. Arrays that span several disks can only be mounted from the
 command line.
 
+**ZFS.** A pool with several datasets works like a disk with several volumes: the
+app lets you choose, and on the command line you name one with
+`--volume pool/dataset`. A pool that was not exported on its own machine is
+opened anyway, so do not connect a disk that another computer is using. Disks
+inside a pool (zvols) and datasets locked with a key file cannot be opened. New
+pools use the features of OpenZFS 2.1, so that older systems can open them too.
+
+**Old formats.** ReiserFS, UFS, Minix, HFS, BFS and romfs are for getting files
+off old disks. Links are shown as the files they point to, and links that lead
+nowhere are left out, as are most links on UFS. On a damaged disk, files may be
+missing from a folder without a warning. ReiserFS is slow with many small files.
+
 **`._` files.** macOS stores extra attributes in files beginning with `._` on
 disks that are not its own. `dot_clean -m FOLDER` removes them.
 
@@ -126,8 +143,9 @@ your disk ◄── file descriptor ◄── Virtualization.framework ◄──
   AnyMount itself does not need to run as root.
 - The volume is reached through sockets in a folder only you can open. No
   network port is used.
-- The guest is made from unmodified Alpine Linux packages. The build checks their
-  signatures against the key in [`guest/keys`](guest/keys).
+- The guest is made from unmodified Alpine Linux packages, except that debugging
+  data is removed from the ZFS modules. The build checks the signatures against
+  the key in [`guest/keys`](guest/keys).
 
 | Folder | Contents |
 |---|---|
@@ -149,7 +167,7 @@ Tests/integration/run.py ntfs ext4 unplugged   # some of it
 
 The integration tests attach disk images as real block devices, mount them, work
 on them, and then run each filesystem's own checker. They cover unplugging,
-crashes, encryption, RAID, LVM, hibernated Windows volumes, files over 4 GB and
+crashes, encryption, RAID, LVM, ZFS pools, hibernated Windows volumes, files over 4 GB and
 disks with 4K sectors.
 
 ## License and disclaimer
