@@ -27,7 +27,7 @@ var formatters = map[string]func(label string) []string{
 
 func format(req *request) error {
 	formatter, ok := formatters[req.FSType]
-	if !ok {
+	if !ok && req.FSType != "zfs" {
 		return &codedError{codeUnsupported, fmt.Sprintf("cannot create %s", req.FSType)}
 	}
 	device := "/dev/vda"
@@ -45,6 +45,9 @@ func format(req *request) error {
 		}
 		defer command("cryptsetup", "close", cryptName)
 		device = "/dev/mapper/" + cryptName
+	}
+	if req.FSType == "zfs" {
+		return formatZFS(req.Label, device)
 	}
 	argv := append(formatter(req.Label), device)
 	return command(argv[0], argv[1:]...)

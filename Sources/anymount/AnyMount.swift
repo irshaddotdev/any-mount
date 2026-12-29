@@ -7,9 +7,10 @@ struct AnyMount: AsyncParsableCommand {
         commandName: "anymount",
         abstract: "Mount Windows and Linux disks on a Mac.",
         discussion: """
-            NTFS, ext2/3/4, Btrfs, XFS, F2FS, JFS, NILFS2 and more, including LUKS, BitLocker, LVM and \
-            Linux RAID, open through the real Linux drivers in a small, isolated virtual machine. FAT, \
-            FAT32, exFAT, UDF and ISO images use macOS's own drivers.
+            NTFS, ext2/3/4, Btrfs, XFS, ZFS, F2FS, JFS, NILFS2 and more, including LUKS, BitLocker, LVM and \
+            Linux RAID, open through Linux drivers in a small, isolated virtual machine. So do bcachefs and \
+            old formats such as ReiserFS, UFS and HFS, for reading only. FAT, FAT32, exFAT, UDF and ISO images \
+            use macOS's own drivers.
 
             Free to use under the MIT License, without any warranty. Use it at your own risk, and keep a \
             backup of every disk that matters.

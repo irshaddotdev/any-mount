@@ -10,10 +10,11 @@ const licensesIntro = `Other people's software in AnyMount
 ===================================
 
 AnyMount's own code is under the MIT License, see AnyMount.txt. The app also
-contains the programs below, unmodified, each under its own license. They run in
+contains the programs below, each under its own license. They are unmodified,
+except that debugging data was removed from the ZFS kernel modules. They run in
 a separate virtual machine. None of their authors endorse AnyMount or are
 responsible for it, and they too give no warranty. The full texts of the GPL,
-LGPL and Apache licenses are in this folder.
+LGPL, Apache and CDDL licenses are in this folder.
 
 Compiled into the app:
 

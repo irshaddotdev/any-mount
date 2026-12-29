@@ -15,6 +15,7 @@ import glob
 import gzip
 import hashlib
 import json
+import lzma
 import mmap
 import os
 import plistlib
@@ -41,8 +42,11 @@ FORMATS = {  # name: (image size, features)
     "ext4": ("300m", UNIX), "ext3": ("300m", UNIX), "ext2": ("300m", UNIX),
     "btrfs": ("400m", UNIX), "xfs": ("400m", UNIX), "f2fs": ("400m", UNIX),
     "jfs": ("300m", {"links", "modes"}), "nilfs2": ("400m", UNIX), "ntfs": ("300m", {"links", "emoji"}),
+    "zfs": ("450m", UNIX),
+    "gfs2": (None, UNIX), "ocfs2": (None, UNIX),  # from fixtures
     "exfat": ("300m", {"emoji"}), "fat32": ("300m", {"emoji"}),
 }
+NO_CHECKER = {"nilfs2", "gfs2", "ocfs2"}
 
 
 def run(*argv, stdin=None, ok=True, timeout=30, env=None):
@@ -96,9 +100,11 @@ class Disk:
         os.kill(helper, signal.SIGKILL)
         self.name = None
 
-    def __exit__(self, *_):
+    def __exit__(self, error, *_):
         if self.name is None:
             return
+        if error is not None:  # a failed test leaves its volume mounted
+            tool("unmount", self.name, "--force", ok=False)
         for _ in range(20):
             if run("hdiutil", "detach", self.name, ok=False).returncode == 0:
                 return
@@ -119,6 +125,23 @@ def blank(work, *names, megabytes):
     return paths
 
 
+def fixture(name, image):
+    """Unpacks a disk that the guest has no program to create.
+
+    They were made in Debian 12 with makefs (UFS), hfsutils, genromfs, and the
+    mkfs programs of the others, whose files Linux 6.1 then wrote. "ocfs2" and
+    "gfs2" are empty, "ocfs2-cluster" is set up for several servers, and
+    "ufs1be" has the byte order of Sparc.
+    """
+    with lzma.open(f"{ROOT}/Tests/integration/fixtures/{name}.img.xz") as source, open(image, "wb") as f:
+        while chunk := source.read(1 << 20):
+            if any(chunk):
+                f.write(chunk)
+            else:
+                f.seek(len(chunk), os.SEEK_CUR)
+        f.truncate()
+
+
 def lay_out(work, images, script):
     """Prepares disks with a shell script run as root inside the guest.
 
@@ -133,7 +156,7 @@ def lay_out(work, images, script):
 export PATH=/usr/bin
 b=busybox
 $b mount -t proc proc /proc; $b mount -t sysfs sys /sys; $b mount -t devtmpfs dev /dev
-for m in virtio_blk virtio_rng dm_mod dm_crypt raid1 ext4 xfs btrfs; do modprobe $m; done
+for m in virtio_blk virtio_rng dm_mod dm_crypt raid1 ext4 xfs btrfs fuse; do modprobe $m; done
 C='activation{{udev_sync=0 udev_rules=0}} devices{{obtain_device_list_from_udev=0 use_devicesfile=0}}'
 seed() {{ $b mount $1 /mnt && echo $2 > /mnt/hello; $b umount /mnt; }}
 ( set -ex
@@ -389,7 +412,10 @@ def filesystem_test(name, *mount_options):
 
     def test(work):
         image, top = image_in(work), f"{work}/mnt"
-        tool("create", image, "--size", size, "--fs", name, "--label", "TESTDISK")
+        if size:
+            tool("create", image, "--size", size, "--fs", name, "--label", "TESTDISK")
+        else:
+            fixture(name, image)
         with Disk(image) as disk:
             tool("mount", disk, "--at", top, "--no-browse", *mount_options)
             files = populate(top, features)
@@ -412,7 +438,7 @@ def filesystem_test(name, *mount_options):
                 # macOS 27.3's FAT driver itself writes a duplicate "._" entry
                 # here. Apple's checker accepts it, Linux's does not.
                 run("fsck_msdos", "-n", f"/dev/r{disk}")
-            elif name != "nilfs2":  # has no checker
+            elif name not in NO_CHECKER:
                 tool("check", disk)
 
     return test
@@ -488,6 +514,41 @@ def test_compressed(work):
         tool("unmount", image)
 
 
+def test_old_formats(work):
+    """Formats that can only be read, through GRUB."""
+    top = f"{work}/mnt"
+    numbers = "".join(f"{i}\n" for i in range(1, 100001)).encode()
+    for name in ("ufs1", "ufs2", "hfs", "minix1", "minix2", "minix3", "reiserfs", "romfs"):
+        image = f"{work}/{os.path.basename(work)}-{name}.img"
+        fixture(name, image)
+        assert "read-only" in tool("mount", image, "--at", top, "--no-browse").stdout
+        inner = "folder/inner" if name == "hfs" or name.startswith("minix") else "folder/Ünï 🙂"
+        expected = {"hello": b"hello\n", inner: b"inner\n", "numbers": numbers}
+        if name not in ("hfs", "ufs1", "ufs2"):  # HFS has no links, those of UFS cannot be followed
+            expected["link"] = b"hello\n"
+        assert read_tree(top) == expected, f"{name}: {list(read_tree(top))}"
+        with open(f"{top}/numbers", "rb") as f:
+            f.seek(400_001)
+            assert f.read(1000) == numbers[400_001:401_001], name
+        try:
+            open(f"{top}/new", "w").close()
+            raise AssertionError(f"wrote to {name}")
+        except OSError as error:
+            assert error.errno == errno.EROFS, error
+        tool("unmount", image)
+
+
+def test_cluster(work):
+    """OCFS2 that belongs to a cluster can be read, but not written to."""
+    image, top = image_in(work), f"{work}/mnt"
+    fixture("ocfs2-cluster", image)
+    before = digest(image)
+    done = tool("mount", image, "--at", top, "--no-browse")
+    assert "read-only" in done.stdout and "cluster" in done.stdout + done.stderr, done
+    tool("unmount", image)
+    assert digest(image) == before, "the disk was written to"
+
+
 def test_iso(work):
     top, source = f"{work}/mnt", f"{work}/source"
     os.makedirs(f"{source}/folder")
@@ -558,6 +619,108 @@ def test_btrfs_pool(work):
 mkfs.btrfs -q -f -L Pool -d raid1 -m raid1 /dev/vda /dev/vdb; btrfs device scan; seed /dev/vda pool""")
     check_hello(images, top, "pool")
     expect_failure("more disks", "mount", images[0])
+
+
+def test_bcachefs(work):
+    """Read-only: a filesystem on two disks, and one that was not closed."""
+    images, top = blank(work, "a", "b", megabytes=300), f"{work}/mnt"
+    lay_out(work, images, """
+bcachefs format -q --replicas=2 -L Pool /dev/vda /dev/vdb
+bcachefs fusemount -f /dev/vda:/dev/vdb /mnt & $b sleep 3; echo pool > /mnt/hello; $b umount /mnt; wait""")
+    before = [digest(image) for image in images]
+    assert "read-only" in tool("mount", *images, "--at", top, "--no-browse").stdout
+    assert read_tree(top) == {"hello": b"pool\n"}
+    tool("unmount", images[0])
+    expect_failure("more disks", "mount", images[0])
+    tool("check", *images)
+    # A disk that cannot be written to at all, such as a locked SD card.
+    tool("mount", *images, "--at", top, "--no-browse", "--read-only")
+    assert read_tree(top) == {"hello": b"pool\n"}
+    tool("unmount", images[0])
+
+    [open_one] = blank(work, "c", megabytes=300)
+    lay_out(work, [open_one], """
+bcachefs format -q /dev/vda; bcachefs fusemount -f /dev/vda /mnt & $b sleep 2
+$b mkdir /mnt/folder; echo open | $b dd of=/mnt/folder/file conv=fsync; $b cp /usr/bin/busybox /mnt/big; $b sleep 3
+$b killall -9 bcachefs; $b umount -l /mnt""")
+    before.append(digest(open_one))
+    tool("mount", open_one, "--at", top, "--no-browse")
+    files = read_tree(top)
+    assert files["folder/file"] == b"open\n" and len(files["big"]) > 500_000, list(files)
+    tool("unmount", open_one)
+
+    # Inside LUKS, which can only be closed once nothing is left above it.
+    [locked] = blank(work, "d", megabytes=300)
+    lay_out(work, [locked], """
+printf secret | cryptsetup luksFormat -q --type luks2 --pbkdf-memory 65536 /dev/vda -
+printf secret | cryptsetup open /dev/vda box -; bcachefs format -q /dev/mapper/box
+bcachefs fusemount -f /dev/mapper/box /mnt & $b sleep 2; echo locked > /mnt/hello; $b umount /mnt; wait; cryptsetup close box""")
+    tool("mount", locked, "--at", top, "--no-browse", "--passphrase-stdin", stdin="secret\n")
+    assert read_tree(top) == {"hello": b"locked\n"}
+    tool("unmount", locked)
+    assert [digest(image) for image in (*images, open_one)] == before, "a disk was written to"
+
+
+ZFS = "$b insmod /usr/lib/zfs/spl.ko; $b insmod /usr/lib/zfs/zfs.ko\n"
+
+
+def test_zfs_pool(work):
+    """A ZFS mirror with a missing disk, and a pool that needs all of them."""
+    top = f"{work}/mnt"
+    mirror, stripe = blank(work, "a", "b", megabytes=200), blank(work, "c", "d", megabytes=200)
+    for images, kind in ((mirror, "mirror"), (stripe, "")):
+        lay_out(work, images, ZFS + f"""zpool create -f -O mountpoint=legacy -o cachefile=none tank {kind} /dev/vda /dev/vdb
+$b mount -t zfs tank /mnt; echo pool > /mnt/hello; $b umount /mnt; zpool sync; zpool export tank""")
+        check_hello(images, top, "pool")
+        tool("check", *images)
+    check_hello(mirror[1:], top, "pool")
+    check_hello(mirror, top, "pool")
+    expect_failure("more disks", "mount", stripe[0])
+
+
+def test_zfs_datasets(work):
+    """Several datasets, one of them encrypted, chosen by name."""
+    images, top = blank(work, "a", megabytes=300), f"{work}/mnt"
+    secret = "correct horse"
+    lay_out(work, images, ZFS + f"""zpool create -f -O mountpoint=none -o cachefile=none tank /dev/vda
+zfs create -o mountpoint=legacy tank/home; zfs create -o mountpoint=legacy -o readonly=on tank/fixed
+echo '{secret}' | zfs create -o mountpoint=legacy -o encryption=on -o keyformat=passphrase tank/vault
+for n in home vault; do $b mount -t zfs tank/$n /mnt; echo $n > /mnt/hello; $b umount /mnt; done; zpool export tank""")
+    expect_failure("tank/home", "mount", images[0])
+    check_hello(images, top, "home", "--volume", "tank/home")
+    vault = ["mount", images[0], "--at", top, "--no-browse", "--volume", "tank/vault"]
+    expect_failure("passphrase", *vault, stdin="")
+    expect_failure("not correct", *vault, "--passphrase-stdin", stdin="wrong horse\n")
+    check_hello(images, top, "vault", "--volume", "tank/vault", "--passphrase-stdin", stdin=secret + "\n")
+    expect_failure("tank/vault", "mount", images[0], "--volume", "nope")
+    # ZFS puts a partition table on a disk that it gets as a whole.
+    with Disk(images[0]) as disk:
+        assert re.search(rf"{disk}s1 .*ZFS", tool("list").stdout)
+        check_hello([f"{disk}s1"], top, "home", "--volume", "tank/home")
+
+
+def test_damage(work):
+    """The checker notices damage to filesystems that keep checksums."""
+    for name in ("zfs", "btrfs"):
+        image, top = f"{work}/{os.path.basename(work)}-{name}.img", f"{work}/{name}"
+        tool("create", image, "--size", "300m", "--fs", name)
+        tool("mount", image, "--at", top, "--no-browse")
+        for i in range(300):
+            os.makedirs(f"{top}/{i}")
+            with open(f"{top}/{i}/file", "wb") as f:
+                f.write(os.urandom(2000))
+        tool("unmount", image)
+        tool("check", image)
+        # Enough of it that the second copy of some metadata is hit too. The ends
+        # stay whole, where the superblocks are.
+        with open(image, "r+b") as f:
+            for offset in range(8 << 20, 290 << 20, 64 << 10):
+                f.seek(offset)
+                if any(block := f.read(40 << 10)):
+                    f.seek(offset)
+                    f.write(bytes(b ^ 0xFF for b in block))
+        done = tool("check", image, ok=False)
+        assert done.returncode != 0, f"{name}: damage went unnoticed: {done.stdout}"
 
 
 def test_lvm(work):
@@ -641,13 +804,15 @@ def unplug(work, name):
         tool("mount", disk, "--at", top, "--no-browse")
         with open(f"{top}/saved", "w") as f:
             f.write("safe")
+        server = server_pid(disk)
         time.sleep(5)
         with open(f"{top}/unsaved", "wb") as f:
             f.write(os.urandom(5 << 20))
         attached.unplug()
         started = time.time()
-        while os.path.ismount(top) or os.path.exists(os.path.expanduser(f"~/.anymount/run/{disk}")):
-            assert time.time() - started < 20, f"{name}: still mounted 20 s after the disk went away"
+        # The server too: as long as it holds the lost disk, macOS is slow with others.
+        while os.path.ismount(top) or is_running(server):
+            assert time.time() - started < 20, f"{name}: still running 20 s after the disk went away"
             time.sleep(0.1)
 
     # Read-only, the journal stays as it is, so recent files may be missing, but
@@ -668,7 +833,7 @@ def unplug(work, name):
         assert clean or "read-only" in mounted, "a damaged NTFS volume was mounted writable"
         return
     assert "read-only" not in mounted, f"{name}: {mounted}"
-    if name != "nilfs2":  # has no checker
+    if name not in NO_CHECKER:
         tool("check", image)
 
 
@@ -681,6 +846,10 @@ def test_unplugged(work):
 def test_unplugged_more(work):
     for name in ("xfs", "btrfs", "f2fs", "nilfs2"):
         unplug(work, name)
+
+
+def test_unplugged_zfs(work):
+    unplug(work, "zfs")
 
 
 def test_large_sectors(work):
@@ -793,14 +962,23 @@ def test_eject_outside(work):
     tool("check", image)
 
 
-def server_pid(image):
-    """The process serving an image, from the state it keeps on disk."""
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def server_pid(source):
+    """The process serving an image or disk, from the state it keeps on disk."""
     for path in glob.glob(os.path.expanduser("~/.anymount/run/*/state.json")):
         with open(path) as f:
             state = json.load(f)
-        if state["sources"] == [os.path.realpath(image)]:
+        # The volume can be a partition of the disk.
+        if state["sources"] == [os.path.realpath(source)] or re.fullmatch(rf"{source}(s\d+)?", state["sources"][0]):
             return state["pid"]
-    raise AssertionError(f"nothing serves {image}")
+    raise AssertionError(f"nothing serves {source}")
 
 
 def test_terminate(work):
@@ -850,8 +1028,11 @@ def test_refusals(work):
     expect_failure("There is no disk or image", "mount", f"{work}/missing.img")
     expect_failure("There is no disk", "mount", "disk999s1")
     expect_failure("is not mounted", "unmount", "disk999s1")
-    expect_failure("Unknown format", "create", f"{work}/x.img", "--size", "10m", "--fs", "zfs")
+    expect_failure("Unknown format", "create", f"{work}/x.img", "--size", "10m", "--fs", "refs")
     expect_failure("not a disk image file", "mount", work)
+    for name, reason in (("xfs4", "old v4 version"), ("ufs1be", "Sparc")):
+        fixture(name, f"{work}/{name}.img")
+        expect_failure(reason, "mount", f"{work}/{name}.img")
 
 
 def test_hibernated_windows(work):

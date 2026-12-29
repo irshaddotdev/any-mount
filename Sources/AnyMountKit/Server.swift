@@ -156,7 +156,9 @@ public final class MountServer: @unchecked Sendable {
         }
         if !names.isEmpty {
             reservation = try DiskReservation(bsdNames: names) { [weak self] in
-                self?.finishInBackground(reason: "the disk was disconnected", mountIsGone: false, force: true)
+                self?.finishInBackground(
+                    reason: "the disk was disconnected", mountIsGone: false, force: true,
+                    patience: GuestClient.patienceWithoutDisk)
             }
         }
 
@@ -244,7 +246,7 @@ public final class MountServer: @unchecked Sendable {
         UnixSocket.serve(listener, name: "control") { client in
             let handle = FileHandle(fileDescriptor: client, closeOnDealloc: true)
             Task {
-                guard let request = try? JSONDecoder().decode(ControlRequest.self, from: handle.readDataToEndOfFile())
+                guard let request = try? JSONDecoder().decode(ControlRequest.self, from: Self.readLine(handle))
                 else { return }
                 var reply = ControlReply(error: nil, busy: false)
                 do {
@@ -259,12 +261,23 @@ public final class MountServer: @unchecked Sendable {
         }
     }
 
+    /// Reads up to the end of the line. Waiting for the other side to finish
+    /// sending is not enough: macOS sometimes loses that signal if it comes while
+    /// the connection is still being accepted.
+    private static func readLine(_ handle: FileHandle) throws -> Data {
+        var line = Data()
+        while !line.contains(0x0A), let more = try handle.read(upToCount: 1), !more.isEmpty { line += more }
+        return line
+    }
+
     // MARK: Stopping
 
-    private func finishInBackground(reason: String, mountIsGone: Bool, force: Bool) {
+    private func finishInBackground(
+        reason: String, mountIsGone: Bool, force: Bool, patience: Int = GuestClient.patience
+    ) {
         Task.detached {
             do {
-                try await self.finish(reason: reason, mountIsGone: mountIsGone, force: force)
+                try await self.finish(reason: reason, mountIsGone: mountIsGone, force: force, patience: patience)
                 exit(0)
             } catch {
                 Self.log("could not stop (\(reason)): \(error.localizedDescription)")
@@ -274,7 +287,9 @@ public final class MountServer: @unchecked Sendable {
 
     /// Unmounts on the Mac first, which writes out everything it still holds,
     /// then lets the guest unmount cleanly and power off.
-    private func finish(reason: String, mountIsGone: Bool, force: Bool) async throws {
+    private func finish(
+        reason: String, mountIsGone: Bool, force: Bool, patience: Int = GuestClient.patience
+    ) async throws {
         guard await gate.enter() else {
             // Another shutdown is under way, and it ends this process.
             throw AnyMountError.message("The volume is already being unmounted.")
@@ -288,15 +303,15 @@ public final class MountServer: @unchecked Sendable {
             }
         }
         Self.log("stopping: \(reason)")
-        await stopGuest()
+        await stopGuest(patience: patience)
         cleanUp()
     }
 
-    private func stopGuest() async {
+    private func stopGuest(patience: Int = GuestClient.patience) async {
         guard let vm else { return }
         if vm.isRunning, let client {
             do {
-                try client.powerOff()
+                try client.powerOff(timeout: patience)
                 let stopped = guestStopped
                 let clean = await withCheckedContinuation { continuation in
                     DispatchQueue.global().async {

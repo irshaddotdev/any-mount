@@ -32,7 +32,7 @@ public struct Disk: Sendable, Identifiable, Equatable {
 
     public var isMountable: Bool {
         guard let filesystem else {
-            return partitionType.map { Disk.linuxPartitionTypes.contains($0) } ?? false
+            return partitionType.map { Disk.foreignPartitionTypes.contains($0) } ?? false
         }
         return filesystem.engine != .unsupported && filesystem != .partitionTable
     }
@@ -46,11 +46,18 @@ public struct Disk: Sendable, Identifiable, Equatable {
         filesystem?.displayName ?? partitionType.map { Disk.partitionTypeNames[$0] ?? $0 } ?? "Unknown"
     }
 
-    static let linuxPartitionTypes: Set<String> = [
+    /// Types whose contents are worth a try before anything is known about them.
+    static let foreignPartitionTypes: Set<String> = [
         "0FC63DAF-8483-4772-8E79-3D69D8477DE4", "E6D6D379-F507-44C2-A23C-238F2A3DF928",
         "A19D880F-05FC-4D3B-A006-743F0F84911E", "CA7D7CCB-63ED-4C53-861C-1742536059CC",
         "933AC7E1-2EB4-4F13-B844-0E14E2AEF915", "4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709",
         "B921B045-1DF0-41C3-AF44-4C6F280D3FAE", "Linux", "Linux_LVM", "Linux_RAID",
+        "6A898CC3-1DD2-11B2-99A6-080020736631", "516E7CBA-6ECF-11D6-8FF8-00022D09712B",
+        "516E7CB6-6ECF-11D6-8FF8-00022D09712B", "49F48D5A-B10E-11DC-B99B-0019D1879648",
+        "824CC7A0-36A8-11E3-890A-952519AD3F61", "42465331-3BA3-10F1-802A-4861696B7521",
+        "FreeBSD", "NetBSD", "OpenBSD", "0xEB", "0x81",
+        // macOS would have recognised the newer format by itself.
+        "Apple_HFS",
     ]
 
     static let partitionTypeNames: [String: String] = [
@@ -61,6 +68,13 @@ public struct Disk: Sendable, Identifiable, Equatable {
         "E6D6D379-F507-44C2-A23C-238F2A3DF928": "Linux LVM",
         "A19D880F-05FC-4D3B-A006-743F0F84911E": "Linux RAID",
         "CA7D7CCB-63ED-4C53-861C-1742536059CC": "LUKS encrypted",
+        "6A898CC3-1DD2-11B2-99A6-080020736631": "ZFS",
+        "6A945A3B-1DD2-11B2-99A6-080020736631": "ZFS reserved",
+        "516E7CBA-6ECF-11D6-8FF8-00022D09712B": "FreeBSD ZFS",
+        "516E7CB6-6ECF-11D6-8FF8-00022D09712B": "FreeBSD UFS",
+        "49F48D5A-B10E-11DC-B99B-0019D1879648": "NetBSD UFS",
+        "824CC7A0-36A8-11E3-890A-952519AD3F61": "OpenBSD data",
+        "42465331-3BA3-10F1-802A-4861696B7521": "Haiku BFS",
         "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F": "Linux swap",
         "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7": "Windows data",
         "E3C9E316-0B5C-4DB8-817D-F92DF00215AE": "Windows reserved",
@@ -71,6 +85,8 @@ public struct Disk: Sendable, Identifiable, Equatable {
         "Linux_LVM": "Linux LVM",
         "Linux_RAID": "Linux RAID",
         "Windows_NTFS": "Windows data",
+        "0xEB": "Haiku BFS",
+        "0x81": "Minix",
     ]
 }
 

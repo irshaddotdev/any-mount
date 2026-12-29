@@ -19,6 +19,9 @@ type volume struct {
 	UUID      string `json:"uuid,omitempty"`
 	Encrypted bool   `json:"encrypted,omitempty"`
 	path      string
+	devices   []string // all that carry it, if it spans several
+	// readOnlyReason is set when it can only be read.
+	readOnlyReason string
 }
 
 const lvmConfig = "activation{udev_sync=0 udev_rules=0 verify_udev_operations=1} " +
@@ -28,8 +31,9 @@ func lvm(args ...string) error {
 	return command("lvm", append(args, "--config", lvmConfig)...)
 }
 
-// scan assembles RAID arrays and LVM groups, then lists what can be mounted.
-func scan() ([]*volume, error) {
+// scan assembles RAID arrays, LVM groups and ZFS pools, then lists what can be
+// mounted. For a check it leaves pools closed and lists them as one volume each.
+func scan(req *request) ([]*volume, error) {
 	var out []*volume
 	raid, group := false, false
 	inspect := func() error {
@@ -65,7 +69,7 @@ func scan() ([]*volume, error) {
 				continue
 			}
 			out = append(out, &volume{
-				Name: displayName(device), path: device, FSType: tags["TYPE"],
+				Name: displayName(device), path: device, devices: []string{device}, FSType: tags["TYPE"],
 				Label: tags["LABEL"], UUID: tags["UUID"],
 				Encrypted: tags["USAGE"] == "crypto",
 			})
@@ -100,20 +104,42 @@ func scan() ([]*volume, error) {
 		return nil, &codedError{codeUnsupported,
 			"this disk belongs to a RAID array, and other members are missing. Name all of its disks together"}
 	}
-	return mergeMultiDevice(out), nil
+	out = mergeMultiDevice(out)
+	var pools []string
+	for _, v := range out {
+		if v.FSType == "zfs_member" {
+			pools = append(pools, v.devices...)
+			v.Name, v.FSType = v.Label, "zfs"
+		}
+	}
+	if len(pools) == 0 || req.Op == "check" {
+		return out, nil
+	}
+	datasets, err := importPools(pools, req.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	for _, v := range out {
+		if v.FSType != "zfs" {
+			datasets = append(datasets, v)
+		}
+	}
+	return datasets, nil
 }
 
 // mergeMultiDevice keeps one entry per filesystem when several devices carry
-// the same one, as btrfs does.
+// the same one, as Btrfs, bcachefs and ZFS do.
 func mergeMultiDevice(volumes []*volume) []*volume {
-	seen := map[string]bool{}
+	seen := map[string]*volume{}
 	out := volumes[:0]
 	for _, v := range volumes {
-		if v.FSType == "btrfs" {
-			if seen[v.UUID] {
+		switch v.FSType {
+		case "btrfs", "bcachefs", "zfs_member":
+			if first := seen[v.UUID]; first != nil {
+				first.devices = append(first.devices, v.devices...)
 				continue
 			}
-			seen[v.UUID] = true
+			seen[v.UUID] = v
 		}
 		out = append(out, v)
 	}

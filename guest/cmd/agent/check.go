@@ -19,6 +19,8 @@ var checkers = map[string][]string{
 	"jfs":   {"jfs_fsck", "-n", "-f"},
 	"vfat":  {"fsck.fat", "-n"},
 	"exfat": {"fsck.exfat", "-n"},
+
+	"bcachefs": {"bcachefs", "fsck", "-n"},
 }
 
 type checkResult struct {
@@ -34,11 +36,18 @@ func check(req *request) (*checkResult, []*volume, error) {
 		return nil, volumes, err
 	}
 	defer closeStack(crypt)
+	if target.FSType == "zfs" {
+		report, clean, err := checkZFS(target)
+		if err != nil {
+			return nil, nil, err
+		}
+		return &checkResult{FSType: target.FSType, Clean: clean, Report: report}, nil, nil
+	}
 	argv, ok := checkers[target.FSType]
 	if !ok {
 		return nil, nil, &codedError{codeUnsupported, fmt.Sprintf("there is no checker for %s", target.FSType)}
 	}
-	out, err := exec.Command(argv[0], append(argv[1:], target.path)...).CombinedOutput()
+	out, err := exec.Command(argv[0], append(argv[1:len(argv):len(argv)], target.devices...)...).CombinedOutput()
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		return nil, nil, err

@@ -4,7 +4,7 @@ import Foundation
 /// to a physical disk.
 public enum ImageCreator {
     public static let formats = [
-        "ntfs", "ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "jfs", "nilfs2", "exfat", "fat32",
+        "ntfs", "ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "jfs", "nilfs2", "zfs", "exfat", "fat32",
     ]
 
     public static func create(
